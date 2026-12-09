@@ -42,6 +42,7 @@ LearnJP.Storage = (function () {
       lastActiveDate: null,
       activeDates: {},
       completedUnits: {},
+      completedChapters: {},
       dailyHistory: {},
       cardMastery: {},
       mistakes: [],
@@ -63,6 +64,7 @@ LearnJP.Storage = (function () {
       lastActiveDate: parsed.lastActiveDate || null,
       activeDates: parsed.activeDates && typeof parsed.activeDates === "object" ? parsed.activeDates : {},
       completedUnits: parsed.completedUnits && typeof parsed.completedUnits === "object" ? parsed.completedUnits : {},
+      completedChapters: parsed.completedChapters && typeof parsed.completedChapters === "object" ? parsed.completedChapters : {},
       dailyHistory: parsed.dailyHistory && typeof parsed.dailyHistory === "object" ? parsed.dailyHistory : {},
       cardMastery: parsed.cardMastery && typeof parsed.cardMastery === "object" ? parsed.cardMastery : {},
       mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
@@ -238,6 +240,20 @@ LearnJP.Storage = (function () {
     return newlyClaimed;
   }
 
+  function recordChapterCompletion(chapterId, score, total, xpReward) {
+    const s = load();
+    const prev = s.completedChapters[chapterId];
+    const bestScore = prev ? Math.max(prev.bestScore, score) : score;
+    s.completedChapters[chapterId] = {
+      bestScore: bestScore,
+      total: total,
+      completedAt: getTodayStr(0)
+    };
+    awardXp(xpReward);
+    save();
+    return s.completedChapters[chapterId];
+  }
+
   function recordDailyCompletion(dateStr, level, score, total, xpReward) {
     const entry = ensureDailyEntry(dateStr);
     const prev = entry.completedLevels[level] || 0;
@@ -343,6 +359,7 @@ LearnJP.Storage = (function () {
     awardXp: awardXp,
     incrementDailyMetric: incrementDailyMetric,
     recordUnitCompletion: recordUnitCompletion,
+    recordChapterCompletion: recordChapterCompletion,
     recordDailyCompletion: recordDailyCompletion,
     setCardMastery: setCardMastery,
     addMistake: addMistake,

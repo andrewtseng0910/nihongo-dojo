@@ -16,6 +16,8 @@ LearnJP.App = (function () {
     courseAiLoading: false,
     fcAiLoading: false,
     quizAiLoading: false,
+    tbAiLoading: false,
+    textbookChapterId: "tb-ch1",
     aiTimerId: null,
     aiStartTime: 0,
     pendingAiCallback: null,
@@ -78,7 +80,16 @@ LearnJP.App = (function () {
         }
       });
     }
-    if (ui.quiz && ui.quiz.finished && !ui.quizAiLoading && LearnJP.AiGenerator && LearnJP.AiGenerator.hasPrefetchedQuiz(ui.quiz.unitId, ui.quiz.level)) {
+    const quizReady = Boolean(
+      ui.quiz &&
+      ui.quiz.finished &&
+      !ui.quizAiLoading &&
+      LearnJP.AiGenerator &&
+      (ui.quiz.chapterId
+        ? LearnJP.AiGenerator.hasPrefetchedChapterQuiz(ui.quiz.chapterId)
+        : LearnJP.AiGenerator.hasPrefetchedQuiz(ui.quiz.unitId, ui.quiz.level))
+    );
+    if (quizReady) {
       const qBtn = document.querySelector('[data-action="ai-continue-quiz"]');
       if (qBtn) qBtn.textContent = "⚡ AI 新題已備妥！秒速再練一輪 (5題)";
     }
@@ -382,6 +393,16 @@ LearnJP.App = (function () {
 
     const expr = bundle.expression;
 
+    const tbChapters = (LearnJP.TextbookData && LearnJP.TextbookData.chapters) || [];
+    const tbDoneCount = tbChapters.filter(function (ch) {
+      return Boolean(state.completedChapters && state.completedChapters[ch.id]);
+    }).length;
+    const nextChapter =
+      tbChapters.find(function (ch) {
+        return !(state.completedChapters && state.completedChapters[ch.id]);
+      }) || tbChapters[0];
+    const tbPct = tbChapters.length ? Math.round((tbDoneCount / tbChapters.length) * 100) : 0;
+
     return (
       '<div class="bento-grid">' +
       // Welcome Banner
@@ -394,6 +415,7 @@ LearnJP.App = (function () {
       "</p>" +
       '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">' +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">🎯 30秒程度測驗</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="textbook">📘 初學系統講義 (8章)</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="courses">🗺️ 查看「' +
       LearnJP.escapeHtml(levelMeta.shortName) +
       '」全部單元</button>' +
@@ -488,6 +510,35 @@ LearnJP.App = (function () {
       "</div>" +
       "</div>" +
       "</section>" +
+      // Beginner Textbook Roadmap Card
+      (nextChapter
+        ? '<section class="card col-12" style="background:linear-gradient(135deg,var(--surface) 0%,var(--primary-soft) 100%);border-color:rgba(59,91,219,0.28)">' +
+          '<div class="card-title-row">' +
+          '<h2 class="card-title">📘 初學者系統必修講義（五十音後 8 階課本路線）</h2>' +
+          '<span class="badge badge-beginner">已完成 ' +
+          tbDoneCount +
+          " / " +
+          tbChapters.length +
+          " 章</span>" +
+          "</div>" +
+          '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">參考《大家的日本語》與《GENKI》編排：長音促音 → 丁寧語です・ます → こそあど → 十大助詞 → 形容詞與動詞三類變形 → 敬語導覽。</p>' +
+          '<div class="progress-track" style="margin-bottom:12px"><div class="progress-fill success" style="width:' +
+          tbPct +
+          '%"></div></div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+          '<div><strong>下一章：第 ' +
+          nextChapter.chapterNum +
+          " 章｜" +
+          nextChapter.icon +
+          " " +
+          LearnJP.escapeHtml(nextChapter.title) +
+          "</strong></div>" +
+          '<button type="button" class="btn btn-primary" data-action="open-textbook-chapter" data-chapter="' +
+          LearnJP.escapeHtml(nextChapter.id) +
+          '">📘 進入互動講義 →</button>' +
+          "</div>" +
+          "</section>"
+        : "") +
       // Quick Jump Cards
       '<section class="card col-12">' +
       '<div class="card-title-row">' +
@@ -1157,6 +1208,10 @@ LearnJP.App = (function () {
       "</div>" +
       '<button type="button" class="btn btn-accent" data-action="start-kana-quiz">⚡ 五十音快問快答 (5題)</button>' +
       "</div>" +
+      '<div class="kana-bridge-banner">' +
+      '<div><strong>💡 已熟悉五十音了嗎？</strong><div style="font-size:0.86rem;color:var(--text-muted)">依照日本主流課本進度，下一步會學習「長音／促音 → 丁寧語です・ます → こそあど → 十大核心助詞」！</div></div>' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="open-textbook-chapter" data-chapter="tb-ch1">📘 前往初學系統講義 第 1 章 →</button>' +
+      "</div>" +
       '<div class="kana-toolbar">' +
       '<div class="subtabs">' +
       '<button type="button" class="subtab-btn ' + (ui.kanaCategory === "seion" ? "active" : "") + '" data-kana-tab="seion">清音 (46)</button>' +
@@ -1414,6 +1469,197 @@ LearnJP.App = (function () {
     );
   }
 
+  // ==================== View: Beginner Systematic Textbook ====================
+  function renderTextbook() {
+    const state = LearnJP.Storage.getState();
+    const chapters = (LearnJP.TextbookData && LearnJP.TextbookData.chapters) || [];
+    if (!chapters.length) {
+      return '<div class="card"><p>目前找不到講義資料。</p></div>';
+    }
+    const current =
+      chapters.find(function (c) { return c.id === ui.textbookChapterId; }) || chapters[0];
+    ui.textbookChapterId = current.id;
+
+    const doneCount = chapters.filter(function (c) {
+      return Boolean(state.completedChapters && state.completedChapters[c.id]);
+    }).length;
+    const overallPct = Math.round((doneCount / chapters.length) * 100);
+
+    const sidebarHtml = chapters
+      .map(function (c) {
+        const isActive = c.id === current.id;
+        const doneInfo = state.completedChapters && state.completedChapters[c.id];
+        return (
+          '<button type="button" class="tb-chapter-btn ' +
+          (isActive ? "active" : "") +
+          '" data-select-chapter="' +
+          LearnJP.escapeHtml(c.id) +
+          '">' +
+          '<span class="tb-chapter-num">' +
+          c.chapterNum +
+          "</span>" +
+          '<div style="flex:1;min-width:0">' +
+          '<div style="font-size:0.74rem;color:var(--text-subtle);font-weight:700">' +
+          LearnJP.escapeHtml(c.stageTag) +
+          "</div>" +
+          '<div style="font-size:0.88rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          c.icon +
+          " " +
+          LearnJP.escapeHtml(c.title) +
+          "</div>" +
+          "</div>" +
+          (doneInfo ? '<span class="badge badge-success" style="padding:2px 6px">✅</span>' : "") +
+          "</button>"
+        );
+      })
+      .join("");
+
+    const sectionsHtml = (current.sections || [])
+      .map(function (sec) {
+        let html = '<section class="tb-section">';
+        html += "<h2>" + LearnJP.escapeHtml(sec.heading) + "</h2>";
+        if (sec.lead) {
+          html += '<p style="margin:0 0 8px;color:var(--text-muted);font-size:0.94rem">' + LearnJP.escapeHtml(sec.lead) + "</p>";
+        }
+        if (sec.formula) {
+          html += '<div class="tb-formula-box">' + LearnJP.formatRuby(sec.formula) + "</div>";
+        }
+        if (sec.table && Array.isArray(sec.table.headers) && Array.isArray(sec.table.rows)) {
+          const ths = sec.table.headers
+            .map(function (h) { return "<th>" + LearnJP.formatRuby(h) + "</th>"; })
+            .join("");
+          const trs = sec.table.rows
+            .map(function (row) {
+              return (
+                "<tr>" +
+                row.map(function (cell) { return "<td>" + LearnJP.formatRuby(cell) + "</td>"; }).join("") +
+                "</tr>"
+              );
+            })
+            .join("");
+          html += '<div class="tb-table-wrap"><table class="tb-table"><thead><tr>' + ths + "</tr></thead><tbody>" + trs + "</tbody></table></div>";
+        }
+        if (Array.isArray(sec.examples) && sec.examples.length) {
+          html += '<div class="tb-example-list">';
+          sec.examples.forEach(function (ex) {
+            html +=
+              '<div class="tb-example-row">' +
+              '<div style="flex:1;min-width:200px">' +
+              '<div style="font-weight:800;font-size:1.02rem">' +
+              LearnJP.formatRuby(ex.jp) +
+              "</div>" +
+              '<div style="font-size:0.86rem;color:var(--text-muted)">' +
+              LearnJP.escapeHtml(ex.zh) +
+              (ex.note ? ' · <span style="color:var(--primary)">' + LearnJP.escapeHtml(ex.note) + "</span>" : "") +
+              "</div>" +
+              "</div>" +
+              audioButtonHtml(ex.audio || ex.jp, "朗讀") +
+              "</div>";
+          });
+          html += "</div>";
+        }
+        if (sec.tip) {
+          html += '<div class="tb-tip-box">' + LearnJP.escapeHtml(sec.tip) + "</div>";
+        }
+        html += "</section>";
+        return html;
+      })
+      .join("");
+
+    const curIdx = chapters.indexOf(current);
+    const prevCh = curIdx > 0 ? chapters[curIdx - 1] : null;
+    const nextCh = curIdx < chapters.length - 1 ? chapters[curIdx + 1] : null;
+    const chDone = state.completedChapters && state.completedChapters[current.id];
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">📘 初學系統講義（五十音後 8 階課本路線）</h1>' +
+      '<p class="section-desc">循序打穩「特殊發音 → 丁寧語 → 指示詞 → 十大助詞 → 數詞存在 → 形容詞 → 動詞變形 → 敬語導覽」，每章附隨堂測驗。</p>' +
+      "</div>" +
+      '<div style="min-width:210px">' +
+      '<div style="display:flex;justify-content:space-between;font-size:0.84rem;font-weight:700;margin-bottom:5px">' +
+      "<span>講義通關進度</span><span>" +
+      doneCount +
+      " / " +
+      chapters.length +
+      " 章 (" +
+      overallPct +
+      "%)</span></div>" +
+      '<div class="progress-track"><div class="progress-fill success" style="width:' +
+      overallPct +
+      '%"></div></div>' +
+      "</div>" +
+      "</div>" +
+      '<div class="textbook-shell">' +
+      '<aside class="tb-chapter-list">' +
+      sidebarHtml +
+      "</aside>" +
+      '<article class="card tb-article">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+      '<span class="badge badge-beginner">' +
+      LearnJP.escapeHtml(current.stageTag) +
+      "</span>" +
+      (chDone
+        ? '<span class="badge badge-success">✅ 隨堂測驗已通關 · 最佳 ' + chDone.bestScore + "/" + chDone.total + "</span>"
+        : '<span class="badge badge-neutral">完成隨堂測驗 +' + current.xpReward + " XP</span>") +
+      "</div>" +
+      "<div>" +
+      '<h1 style="margin:0 0 6px;font-size:1.42rem">第 ' +
+      current.chapterNum +
+      " 章｜" +
+      current.icon +
+      " " +
+      LearnJP.escapeHtml(current.title) +
+      "</h1>" +
+      '<div style="font-size:0.82rem;color:var(--primary);font-weight:700;margin-bottom:8px">' +
+      LearnJP.escapeHtml(current.textbookRef) +
+      "</div>" +
+      '<p style="margin:0;color:var(--text-muted);font-size:0.94rem">' +
+      LearnJP.escapeHtml(current.summary) +
+      "</p>" +
+      "</div>" +
+      sectionsHtml +
+      '<div class="tb-footer-actions">' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-primary" data-action="start-chapter-quiz" data-chapter="' +
+      LearnJP.escapeHtml(current.id) +
+      '">📝 本章隨堂測驗 (' +
+      (current.checkpointQuiz || []).length +
+      "題)</button>" +
+      '<button type="button" class="btn btn-accent ' +
+      (ui.tbAiLoading ? "is-loading" : "") +
+      '" ' +
+      (ui.tbAiLoading ? 'data-ai-loading-btn="1" ' : "") +
+      'data-action="ai-textbook-practice" data-chapter="' +
+      LearnJP.escapeHtml(current.id) +
+      '">' +
+      (ui.tbAiLoading ? "⏳ AI 極速出題中..." : "✨ AI 針對本章出題加練 (5題)") +
+      "</button>" +
+      (current.relatedUnitId
+        ? '<button type="button" class="btn btn-ghost" data-action="jump-related-unit" data-unit="' +
+          LearnJP.escapeHtml(current.relatedUnitId) +
+          '">🗺️ 挑戰對應課程單元</button>'
+        : "") +
+      "</div>" +
+      '<div style="display:flex;gap:8px">' +
+      (prevCh
+        ? '<button type="button" class="btn btn-sm btn-ghost" data-select-chapter="' +
+          LearnJP.escapeHtml(prevCh.id) +
+          '">◀ 上一章</button>'
+        : "") +
+      (nextCh
+        ? '<button type="button" class="btn btn-sm btn-primary" data-select-chapter="' +
+          LearnJP.escapeHtml(nextCh.id) +
+          '">下一章 ▶</button>'
+        : "") +
+      "</div>" +
+      "</div>" +
+      "</article>" +
+      "</div>"
+    );
+  }
+
   function renderCurrentView() {
     const container = byId("view-container");
     if (!container) return;
@@ -1425,6 +1671,7 @@ LearnJP.App = (function () {
     }
 
     if (ui.view === "dashboard") container.innerHTML = renderDashboard();
+    else if (ui.view === "textbook") container.innerHTML = renderTextbook();
     else if (ui.view === "courses") container.innerHTML = renderCourses();
     else if (ui.view === "daily") container.innerHTML = renderDaily();
     else if (ui.view === "flashcards") {
@@ -1613,6 +1860,7 @@ LearnJP.App = (function () {
       mode: config.mode, // "unit" | "daily" | "mistakes" | "kana"
       level: config.level || LearnJP.Storage.getState().level,
       unitId: config.unitId || null,
+      chapterId: config.chapterId || null,
       dateStr: config.dateStr || LearnJP.Storage.getTodayStr(0),
       xpReward: config.xpReward || 35,
       questions: config.questions,
@@ -1643,7 +1891,12 @@ LearnJP.App = (function () {
     if (qz.finished) {
       const total = qz.questions.length;
       const pct = Math.round((qz.score / total) * 100);
-      const qReady = Boolean(LearnJP.AiGenerator && LearnJP.AiGenerator.hasPrefetchedQuiz(qz.unitId, qz.level));
+      const qReady = Boolean(
+        LearnJP.AiGenerator &&
+        (qz.chapterId
+          ? LearnJP.AiGenerator.hasPrefetchedChapterQuiz(qz.chapterId)
+          : LearnJP.AiGenerator.hasPrefetchedQuiz(qz.unitId, qz.level))
+      );
       body.innerHTML =
         '<div class="modal-top">' +
         '<h2 id="quiz-modal-title" style="margin:0">' +
@@ -1929,10 +2182,13 @@ LearnJP.App = (function () {
       LearnJP.AiGenerator.hasApiKey() &&
       window.location.search.indexOf("selftest=1") === -1
     ) {
+      const chapter = qz.chapterId && LearnJP.TextbookData
+        ? LearnJP.TextbookData.chapters.find(function (c) { return c.id === qz.chapterId; })
+        : null;
       const unit = qz.unitId
         ? LearnJP.CourseData.units.find(function (u) { return u.id === qz.unitId; })
         : null;
-      LearnJP.AiGenerator.prefetchQuizFollowup({ unit: unit, level: qz.level, topic: ui.aiTopic });
+      LearnJP.AiGenerator.prefetchQuizFollowup({ chapter: chapter, unit: unit, level: qz.level, topic: ui.aiTopic });
     }
   }
 
@@ -1947,6 +2203,8 @@ LearnJP.App = (function () {
     let claimed = [];
     if (qz.mode === "unit" && qz.unitId) {
       claimed = LearnJP.Storage.recordUnitCompletion(qz.unitId, qz.score, total, qz.earnedXp);
+    } else if (qz.mode === "textbook" && qz.chapterId) {
+      LearnJP.Storage.recordChapterCompletion(qz.chapterId, qz.score, total, qz.earnedXp);
     } else if (qz.mode === "daily") {
       claimed = LearnJP.Storage.recordDailyCompletion(qz.dateStr, qz.level, qz.score, total, qz.earnedXp);
     } else {
@@ -2020,6 +2278,73 @@ LearnJP.App = (function () {
       const actionEl = e.target.closest("[data-action]");
       if (actionEl) {
         const act = actionEl.getAttribute("data-action");
+        if (act === "open-textbook-chapter") {
+          const chId = actionEl.getAttribute("data-chapter");
+          if (chId) ui.textbookChapterId = chId;
+          ui.view = "textbook";
+          renderCurrentView();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (act === "start-chapter-quiz" && LearnJP.TextbookData) {
+          const chId = actionEl.getAttribute("data-chapter");
+          const ch = LearnJP.TextbookData.chapters.find(function (c) { return c.id === chId; });
+          if (ch && ch.checkpointQuiz) {
+            startQuiz({
+              title: "📘 第 " + ch.chapterNum + " 章隨堂測驗：" + ch.title,
+              mode: "textbook",
+              level: ch.chapterNum >= 7 ? "intermediate" : "beginner",
+              chapterId: ch.id,
+              xpReward: ch.xpReward || 35,
+              questions: ch.checkpointQuiz
+            });
+          }
+          return;
+        }
+        if (act === "ai-textbook-practice" && LearnJP.TextbookData && LearnJP.AiGenerator) {
+          if (ui.tbAiLoading) return;
+          const chId = actionEl.getAttribute("data-chapter");
+          const ch = LearnJP.TextbookData.chapters.find(function (c) { return c.id === chId; });
+          if (!ch) return;
+          ensureApiKeyOrPrompt(function () {
+            ui.tbAiLoading = true;
+            startAiLoadingTimer();
+            renderCurrentView();
+            LearnJP.AiGenerator.generateTextbookQuestions({ chapter: ch, count: 5 })
+              .then(function (newQs) {
+                ui.tbAiLoading = false;
+                stopAiLoadingTimer();
+                renderCurrentView();
+                showToast("✨ 已為「第 " + ch.chapterNum + " 章」生成 " + newQs.length + " 道新題！");
+                startQuiz({
+                  title: "📘 第 " + ch.chapterNum + " 章 AI 加練：" + ch.title,
+                  mode: "textbook",
+                  level: ch.chapterNum >= 7 ? "intermediate" : "beginner",
+                  chapterId: ch.id,
+                  xpReward: 40,
+                  questions: newQs
+                });
+              })
+              .catch(function (err) {
+                ui.tbAiLoading = false;
+                stopAiLoadingTimer();
+                renderCurrentView();
+                showToast("❌ AI 出題失敗：" + (err && err.message ? err.message : "請檢查金鑰與網路"));
+              });
+          });
+          return;
+        }
+        if (act === "jump-related-unit") {
+          const unitId = actionEl.getAttribute("data-unit");
+          const unit = LearnJP.CourseData.units.find(function (u) { return u.id === unitId; });
+          if (unit) {
+            LearnJP.Storage.setLevel(unit.level);
+            ui.view = "courses";
+            renderCurrentView();
+            openLessonPreview(unit.id);
+          }
+          return;
+        }
         if (act === "open-placement") {
           openPlacementModal();
           return;
@@ -2167,10 +2492,15 @@ LearnJP.App = (function () {
             ui.quizAiLoading = true;
             startAiLoadingTimer();
             renderQuizModal();
+            const chapter = prevQuiz.chapterId && LearnJP.TextbookData
+              ? LearnJP.TextbookData.chapters.find(function (c) { return c.id === prevQuiz.chapterId; })
+              : null;
             const unit = prevQuiz.unitId
               ? LearnJP.CourseData.units.find(function (u) { return u.id === prevQuiz.unitId; })
               : null;
-            const promise = unit
+            const promise = chapter
+              ? LearnJP.AiGenerator.generateTextbookQuestions({ chapter: chapter, count: 5 })
+              : unit
               ? LearnJP.AiGenerator.generateUnitQuestions({ unit: unit, count: 5 })
               : LearnJP.AiGenerator.generateQuestions({ level: prevQuiz.level, topic: ui.aiTopic || "日常綜合", count: 5 });
 
@@ -2180,9 +2510,14 @@ LearnJP.App = (function () {
                 stopAiLoadingTimer();
                 showToast("✨ 已生成 " + newQs.length + " 道新題，立刻繼續挑戰！");
                 startQuiz({
-                  title: unit ? unit.icon + " " + unit.title + " (AI 加練)" : "✨ AI 續關挑戰",
-                  mode: unit ? "unit" : "ai",
+                  title: chapter
+                    ? "📘 第 " + chapter.chapterNum + " 章 AI 加練"
+                    : unit
+                    ? unit.icon + " " + unit.title + " (AI 加練)"
+                    : "✨ AI 續關挑戰",
+                  mode: chapter ? "textbook" : unit ? "unit" : "ai",
                   level: prevQuiz.level,
+                  chapterId: chapter ? chapter.id : null,
                   unitId: unit ? unit.id : null,
                   xpReward: prevQuiz.xpReward || 45,
                   questions: newQs
@@ -2626,6 +2961,14 @@ LearnJP.App = (function () {
         return;
       }
 
+      const selectChBtn = e.target.closest("[data-select-chapter]");
+      if (selectChBtn) {
+        ui.textbookChapterId = selectChBtn.getAttribute("data-select-chapter");
+        renderCurrentView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
       // Kana interactions
       const kanaTab = e.target.closest("[data-kana-tab]");
       if (kanaTab) {
@@ -2969,6 +3312,42 @@ LearnJP.runSelfTest = function () {
       "Prefetched flashcard was not committed to CourseData"
     );
     LearnJP.AiGenerator.clearAiBank();
+
+    // 10. Validate 8-chapter Beginner Textbook & UI navigation
+    assert(LearnJP.TextbookData && Array.isArray(LearnJP.TextbookData.chapters), "Missing TextbookData");
+    assert(LearnJP.TextbookData.chapters.length === 8, "Expected 8 textbook chapters");
+    const seenTbQIds = new Set();
+    const unitIdsSet = new Set(LearnJP.CourseData.units.map(function (u) { return u.id; }));
+    LearnJP.TextbookData.chapters.forEach(function (ch, idx) {
+      assert(ch.chapterNum === idx + 1, "Chapter number mismatch at " + idx);
+      assert(Array.isArray(ch.sections) && ch.sections.length >= 2, ch.id + " needs >= 2 sections");
+      assert(!ch.relatedUnitId || unitIdsSet.has(ch.relatedUnitId), ch.id + " invalid relatedUnitId: " + ch.relatedUnitId);
+      assert(Array.isArray(ch.checkpointQuiz) && ch.checkpointQuiz.length === 5, ch.id + " needs 5 checkpoint questions");
+      ch.checkpointQuiz.forEach(function (q, qi) {
+        validateQuestion(q, ch.id + "[" + qi + "]");
+        assert(!seenTbQIds.has(q.id), "Duplicate textbook question id: " + q.id);
+        seenTbQIds.add(q.id);
+      });
+    });
+
+    document.querySelector('#main-nav .nav-item[data-view="textbook"]').click();
+    assert(document.querySelector(".tb-article") !== null, "Textbook article did not render");
+    document.querySelector('[data-select-chapter="tb-ch4"]').click();
+    assert(document.querySelector(".tb-table") !== null, "Chapter 4 particles table did not render");
+    document.querySelector('[data-select-chapter="tb-ch8"]').click();
+    assert(document.querySelector(".tb-table") !== null, "Chapter 8 keigo table did not render");
+
+    LearnJP.Storage.recordChapterCompletion("tb-ch1", 5, 5, 35);
+    const tbSyncCode = LearnJP.Storage.encodeSyncCode();
+    LearnJP.Storage.resetAll();
+    assert(LearnJP.Storage.decodeAndImportSyncCode(tbSyncCode).ok === true, "Textbook sync code restore failed");
+    assert(
+      LearnJP.Storage.getState().completedChapters &&
+      LearnJP.Storage.getState().completedChapters["tb-ch1"] &&
+      LearnJP.Storage.getState().completedChapters["tb-ch1"].bestScore === 5,
+      "completedChapters did not persist across sync code"
+    );
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");

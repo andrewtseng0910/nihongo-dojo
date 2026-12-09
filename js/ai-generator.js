@@ -30,6 +30,7 @@ LearnJP.AiGenerator = (function () {
     flashcards: {},
     unitQuestions: {},
     levelQuestions: {},
+    chapterQuestions: {},
     inFlight: {}
   };
 
@@ -65,6 +66,7 @@ LearnJP.AiGenerator = (function () {
     prefetchCache.flashcards = {};
     prefetchCache.unitQuestions = {};
     prefetchCache.levelQuestions = {};
+    prefetchCache.chapterQuestions = {};
     prefetchCache.inFlight = {};
   }
 
@@ -608,6 +610,37 @@ LearnJP.AiGenerator = (function () {
     return valid;
   }
 
+  async function _fetchValidChapterQuestions(chapter, count) {
+    const headings = (chapter.sections || []).map(function (s) { return s.heading; }).join("、");
+    const existing = (chapter.checkpointQuiz || []).slice(-6).map(function (q) { return q.prompt; }).join(" / ");
+    const targetLvl = chapter.chapterNum >= 7 ? "intermediate" : "beginner";
+
+    const prompt = [
+      "你是台灣繁體中文日語教師，針對初學講義「" + chapter.title + "」（涵蓋：" + headings + "）快速出 " + count + " 題初學者隨堂練習。",
+      existing ? "避免重複：" + existing : "",
+      "回傳 JSON：{ \"questions\": [ ... ] }。",
+      "規則：混合 choice、builder、listening；explanation 用台灣繁中且精簡扼要（1 句、45字內）；漢字標註 {漢字|かな}，audioText 純假名或漢字。"
+    ].filter(Boolean).join("\n");
+
+    const parsed = await callAiJson(prompt);
+    const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
+    const stamp = Date.now();
+    const valid = [];
+
+    rawList.forEach(function (item, idx) {
+      const norm = LearnJP.CloudSync.normalizeQuestion(item, targetLvl, "ai-tb-" + chapter.id + "-" + stamp + "-" + idx);
+      if (norm) {
+        norm._origin = "ai";
+        valid.push(norm);
+      }
+    });
+
+    if (!valid.length) {
+      throw new Error("AI 產生的講義測驗格式未通過驗證，請再試一次。");
+    }
+    return valid;
+  }
+
   // ==================== Commit Helpers ====================
   function commitLevelQuestions(level, valid) {
     const bank = loadBank();
@@ -657,6 +690,10 @@ LearnJP.AiGenerator = (function () {
     return Boolean(prefetchCache.levelQuestions[lvl] && prefetchCache.levelQuestions[lvl].length);
   }
 
+  function hasPrefetchedChapterQuiz(chapterId) {
+    return Boolean(chapterId && prefetchCache.chapterQuestions[chapterId] && prefetchCache.chapterQuestions[chapterId].length);
+  }
+
   function _injectPrefetchForTest(level, cards) {
     const lvl = LEVELS.indexOf(level) !== -1 ? level : "beginner";
     prefetchCache.flashcards[lvl] = Array.isArray(cards) ? cards : [];
@@ -694,24 +731,34 @@ LearnJP.AiGenerator = (function () {
   }
 
   function prefetchQuizFollowup(opts) {
+    const chapter = opts && opts.chapter;
     const unit = opts && opts.unit;
     const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
     const topic = String((opts && opts.topic) || "日常實用與綜合挑戰").trim();
-    const key = unit ? "uq:" + unit.id : "lq:" + level;
+    const key = chapter ? "tb:" + chapter.id : unit ? "uq:" + unit.id : "lq:" + level;
+
+    const alreadyCached = chapter
+      ? hasPrefetchedChapterQuiz(chapter.id)
+      : hasPrefetchedQuiz(unit ? unit.id : null, level);
 
     if (
       !hasApiKey() ||
       window.location.search.indexOf("selftest=1") !== -1 ||
-      hasPrefetchedQuiz(unit ? unit.id : null, level) ||
+      alreadyCached ||
       prefetchCache.inFlight[key]
     ) {
       return;
     }
 
     prefetchCache.inFlight[key] = true;
-    const p = unit ? _fetchValidUnitQuestions(unit, 5) : _fetchValidLevelQuestions(level, topic, 5);
+    const p = chapter
+      ? _fetchValidChapterQuestions(chapter, 5)
+      : unit
+      ? _fetchValidUnitQuestions(unit, 5)
+      : _fetchValidLevelQuestions(level, topic, 5);
     p.then(function (valid) {
-      if (unit) prefetchCache.unitQuestions[unit.id] = valid;
+      if (chapter) prefetchCache.chapterQuestions[chapter.id] = valid;
+      else if (unit) prefetchCache.unitQuestions[unit.id] = valid;
       else prefetchCache.levelQuestions[level] = valid;
       if (LearnJP.App && typeof LearnJP.App.onPrefetchReady === "function") {
         LearnJP.App.onPrefetchReady();
@@ -774,6 +821,24 @@ LearnJP.AiGenerator = (function () {
 
     const valid = await _fetchValidUnitQuestions(unit, count);
     commitUnitQuestions(unit, valid);
+    return valid;
+  }
+
+  async function generateTextbookQuestions(opts) {
+    const chapter = opts && opts.chapter;
+    if (!chapter) throw new Error("找不到指定講義章節。");
+    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
+    const targetLvl = chapter.chapterNum >= 7 ? "intermediate" : "beginner";
+
+    if (!(opts && opts.forceFresh) && hasPrefetchedChapterQuiz(chapter.id)) {
+      const cached = prefetchCache.chapterQuestions[chapter.id];
+      delete prefetchCache.chapterQuestions[chapter.id];
+      commitLevelQuestions(targetLvl, cached);
+      return cached;
+    }
+
+    const valid = await _fetchValidChapterQuestions(chapter, count);
+    commitLevelQuestions(targetLvl, valid);
     return valid;
   }
 
@@ -889,11 +954,13 @@ LearnJP.AiGenerator = (function () {
     clearAiBank: clearAiBank,
     hasPrefetchedFlashcards: hasPrefetchedFlashcards,
     hasPrefetchedQuiz: hasPrefetchedQuiz,
+    hasPrefetchedChapterQuiz: hasPrefetchedChapterQuiz,
     prefetchFlashcards: prefetchFlashcards,
     prefetchQuizFollowup: prefetchQuizFollowup,
     generateQuestions: generateQuestions,
     generateFlashcards: generateFlashcards,
     generateUnitQuestions: generateUnitQuestions,
+    generateTextbookQuestions: generateTextbookQuestions,
     generateCourseUnit: generateCourseUnit
   };
 })();
