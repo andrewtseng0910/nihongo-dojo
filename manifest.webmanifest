@@ -1,0 +1,19 @@
+{
+  "name": "日語道場 Nihongo Dojo",
+  "short_name": "日語道場",
+  "description": "初・中・高級日文學習與每日雲端更新挑戰",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6f2",
+  "theme_color": "#3b5bdb",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

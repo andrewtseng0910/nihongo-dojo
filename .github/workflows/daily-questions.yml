@@ -1,0 +1,39 @@
+name: Daily Cloud Question Bank Update
+
+on:
+  schedule:
+    # 台灣時間 (UTC+8) 每天早上 05:00 自動更新題庫
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-questions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Generate new daily questions via Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node .github/scripts/generate-daily-pack.mjs
+
+      - name: Commit and push updated remote-pack.json
+        run: |
+          if git diff --quiet data/remote-pack.json; then
+            echo "No changes to data/remote-pack.json; skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/remote-pack.json
+          git commit -m "chore: daily cloud question pack update ($(date -u +%Y-%m-%d))"
+          git push

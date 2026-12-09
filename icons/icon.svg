@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b5bdb" />
+      <stop offset="100%" stop-color="#273c75" />
+    </linearGradient>
+    <linearGradient id="toriiGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ff6b57" />
+      <stop offset="100%" stop-color="#d63939" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <circle cx="256" cy="236" r="144" fill="#f7f6f2" opacity="0.14" />
+  <!-- Torii Top Kasagi -->
+  <path d="M96 156 Q256 122 416 156 L402 184 Q256 156 110 184 Z" fill="url(#toriiGrad)" />
+  <!-- Second Beam Nuki -->
+  <rect x="132" y="216" width="248" height="24" rx="8" fill="#ff7966" />
+  <!-- Pillars -->
+  <rect x="166" y="172" width="28" height="202" rx="8" fill="url(#toriiGrad)" />
+  <rect x="318" y="172" width="28" height="202" rx="8" fill="url(#toriiGrad)" />
+  <!-- Center Gakuzuka -->
+  <rect x="242" y="164" width="28" height="60" rx="6" fill="#ff9282" />
+  <!-- Badge -->
+  <rect x="160" y="388" width="192" height="64" rx="32" fill="#ffffff" />
+  <text x="256" y="432" text-anchor="middle" font-family="'Noto Sans TC','Microsoft JhengHei',sans-serif" font-size="36" font-weight="800" fill="#273c75">日語道場</text>
+</svg>

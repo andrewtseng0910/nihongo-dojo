@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#3b5bdb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="日語道場">
+  <title>日語道場 Nihongo Dojo｜分級日文學習與每日挑戰</title>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/styles.css">
+  <script defer src="js/data-kana.js"></script>
+  <script defer src="js/data-courses.js"></script>
+  <script defer src="js/data-challenges.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/audio.js"></script>
+  <script defer src="js/cloud-sync.js"></script>
+  <script defer src="js/ai-generator.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-logo" aria-hidden="true">⛩️</span>
+      <div>
+        <span>日語道場</span>
+        <span class="brand-sub">Nihongo Dojo</span>
+      </div>
+    </div>
+
+    <div class="header-level-wrap">
+      <div class="level-switcher" id="level-switcher" role="group" aria-label="學習程度切換">
+        <button type="button" class="level-pill" data-level="beginner">🌱 初級 (N5)</button>
+        <button type="button" class="level-pill" data-level="intermediate">🌿 中級 (N4-N3)</button>
+        <button type="button" class="level-pill" data-level="advanced">🍁 高級 (N2-N1)</button>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost" id="btn-open-placement" title="30 秒測出適合程度">🎯 程度測驗</button>
+    </div>
+
+    <div class="header-controls">
+      <button type="button" class="toggle-btn active" id="btn-toggle-furigana" title="顯示或隱藏漢字上方假名標音">あ 振假名</button>
+      <button type="button" class="toggle-btn" id="btn-toggle-slow" title="切換較慢語速朗讀 (0.72x)">🐢 慢速</button>
+      <span class="stat-chip streak" title="連續學習天數">🔥 <span id="streak-count">0</span> 天</span>
+      <span class="stat-chip xp" title="累積學習經驗值">⭐ <span id="xp-count">0</span> XP</span>
+      <button type="button" class="toggle-btn" id="btn-cloud-status" data-nav="cloud" title="查看雲端題庫同步與 AI 出題">
+        <span class="cloud-status-dot" id="cloud-status-dot"></span>
+        <span id="cloud-status-label">雲端題庫</span>
+      </button>
+      <button type="button" class="toggle-btn" id="btn-toggle-theme" title="切換日間 / 夜間模式">🌙</button>
+    </div>
+  </header>
+
+  <!-- Main Shell -->
+  <div class="app-shell">
+    <nav class="main-nav" id="main-nav" aria-label="主導覽列">
+      <button type="button" class="nav-item active" data-view="dashboard">
+        <span class="nav-icon">🏠</span>
+        <span>學習總覽</span>
+      </button>
+      <button type="button" class="nav-item" data-view="courses">
+        <span class="nav-icon">🗺️</span>
+        <span>分級課程</span>
+      </button>
+      <button type="button" class="nav-item" data-view="daily">
+        <span class="nav-icon">⚡</span>
+        <span>每日挑戰</span>
+        <span class="nav-badge" id="nav-daily-badge" hidden>NEW</span>
+      </button>
+      <button type="button" class="nav-item" data-view="flashcards">
+        <span class="nav-icon">🗂️</span>
+        <span>單字閃卡</span>
+        <span class="nav-badge" id="nav-mistake-badge" hidden>0</span>
+      </button>
+      <button type="button" class="nav-item" data-view="kana">
+        <span class="nav-icon">あ</span>
+        <span>五十音表</span>
+      </button>
+      <button type="button" class="nav-item" data-view="cloud">
+        <span class="nav-icon">☁️</span>
+        <span>雲端與AI</span>
+      </button>
+
+      <div class="nav-footer-note">
+        <strong>雲端 PWA 版 v0.2</strong><br>
+        可安裝於手機桌面，自動同步雲端題庫與 AI 即時出題。
+      </div>
+    </nav>
+
+    <main class="main-content" id="view-container" aria-live="polite">
+      <!-- Dynamic view content rendered by js/app.js -->
+    </main>
+  </div>
+
+  <!-- Interactive Quiz Modal -->
+  <div class="modal-backdrop" id="quiz-modal" hidden role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+    <div class="modal-dialog" id="quiz-modal-body"></div>
+  </div>
+
+  <!-- Unit Lesson Preview Modal -->
+  <div class="modal-backdrop" id="lesson-preview-modal" hidden role="dialog" aria-modal="true" aria-labelledby="lesson-preview-title">
+    <div class="modal-dialog" id="lesson-preview-body"></div>
+  </div>
+
+  <!-- Placement Quiz Modal -->
+  <div class="modal-backdrop" id="placement-modal" hidden role="dialog" aria-modal="true" aria-labelledby="placement-modal-title">
+    <div class="modal-dialog" id="placement-modal-body"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+</body>
+</html>

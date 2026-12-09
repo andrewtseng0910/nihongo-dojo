@@ -1,0 +1,2497 @@
+window.LearnJP = window.LearnJP || {};
+
+LearnJP.App = (function () {
+  const ui = {
+    view: "dashboard",
+    flashcardSubtab: "cards",
+    flashcardFilter: "all",
+    flashcardIndex: 0,
+    flashcardFlipped: false,
+    kanaCategory: "seion",
+    kanaScript: "both", // "hira" | "kata" | "both"
+    selectedKana: null,
+    dailyOffsetDays: 0,
+    aiTopic: "旅行點餐與交通",
+    aiLoading: false,
+    syncing: false,
+    lastSyncCode: "",
+    countdownTimer: null,
+    quiz: null,
+    placement: null
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function levelBadgeHtml(level) {
+    const meta = LearnJP.CourseData.levels[level] || LearnJP.CourseData.levels.beginner;
+    return (
+      '<span class="badge badge-' +
+      LearnJP.escapeHtml(level) +
+      '">' +
+      meta.icon +
+      " " +
+      LearnJP.escapeHtml(meta.shortName) +
+      "</span>"
+    );
+  }
+
+  function showToast(msg) {
+    const container = byId("toast-container");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(function () {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 3200);
+  }
+
+  function onQuestsClaimed(quests) {
+    if (!quests || !quests.length) return;
+    quests.forEach(function (q) {
+      showToast("🎉 每日任務達成：「" + q.title + "」 +" + q.xp + " XP！");
+    });
+    updateHeader();
+  }
+
+  function syncThemeAndPrefs() {
+    const state = LearnJP.Storage.getState();
+    document.documentElement.setAttribute("data-theme", state.prefs.theme === "dark" ? "dark" : "light");
+    if (state.prefs.showFurigana) {
+      document.body.classList.remove("hide-furigana");
+    } else {
+      document.body.classList.add("hide-furigana");
+    }
+    const furBtn = byId("btn-toggle-furigana");
+    if (furBtn) furBtn.classList.toggle("active", Boolean(state.prefs.showFurigana));
+    const slowBtn = byId("btn-toggle-slow");
+    if (slowBtn) slowBtn.classList.toggle("active", Boolean(state.prefs.slowAudio));
+    const themeBtn = byId("btn-toggle-theme");
+    if (themeBtn) themeBtn.textContent = state.prefs.theme === "dark" ? "☀️" : "🌙";
+  }
+
+  function updateHeader() {
+    const state = LearnJP.Storage.getState();
+    syncThemeAndPrefs();
+
+    const streakEl = byId("streak-count");
+    if (streakEl) streakEl.textContent = String(state.streak || 0);
+    const xpEl = byId("xp-count");
+    if (xpEl) xpEl.textContent = String(state.xp || 0);
+
+    document.querySelectorAll("#level-switcher .level-pill").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-level") === state.level);
+    });
+
+    document.querySelectorAll("#main-nav .nav-item").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-view") === ui.view);
+    });
+
+    const today = LearnJP.Storage.getTodayStr(0);
+    const todayEntry = LearnJP.Storage.ensureDailyEntry(today);
+    const dailyDone = Boolean(todayEntry.completedLevels && todayEntry.completedLevels[state.level]);
+    const dailyBadge = byId("nav-daily-badge");
+    if (dailyBadge) dailyBadge.hidden = dailyDone;
+
+    const mistakeBadge = byId("nav-mistake-badge");
+    if (mistakeBadge) {
+      const count = (state.mistakes || []).length;
+      mistakeBadge.hidden = count === 0;
+      mistakeBadge.textContent = String(count);
+    }
+
+    if (LearnJP.CloudSync) {
+      const cs = LearnJP.CloudSync.getState();
+      const dot = byId("cloud-status-dot");
+      const lbl = byId("cloud-status-label");
+      if (dot) {
+        dot.className = "cloud-status-dot " + (cs.status || "idle");
+      }
+      if (lbl) {
+        const map = {
+          synced: "已同步",
+          syncing: "同步中...",
+          cached: "離線快取",
+          local: "本機模式",
+          error: "離線模式",
+          idle: "雲端題庫"
+        };
+        lbl.textContent = map[cs.status] || "雲端題庫";
+      }
+    }
+  }
+
+  function onCloudUpdated() {
+    updateHeader();
+    const modalOpen =
+      (byId("quiz-modal") && !byId("quiz-modal").hidden) ||
+      (byId("lesson-preview-modal") && !byId("lesson-preview-modal").hidden) ||
+      (byId("placement-modal") && !byId("placement-modal").hidden);
+    if (!modalOpen && (ui.view === "cloud" || ui.view === "daily" || ui.view === "dashboard")) {
+      renderCurrentView();
+    }
+  }
+
+  function getCountdownText() {
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
+    const diffSec = Math.max(0, Math.floor((tomorrow.getTime() - now.getTime()) / 1000));
+    const hh = Math.floor(diffSec / 3600);
+    const mm = Math.floor((diffSec % 3600) / 60);
+    const ss = diffSec % 60;
+    const p = function (n) { return n < 10 ? "0" + n : String(n); };
+    return p(hh) + ":" + p(mm) + ":" + p(ss);
+  }
+
+  function stopCountdownTimer() {
+    if (ui.countdownTimer) {
+      clearInterval(ui.countdownTimer);
+      ui.countdownTimer = null;
+    }
+  }
+
+  function startCountdownTimer() {
+    stopCountdownTimer();
+    const tick = function () {
+      const el = byId("daily-countdown");
+      if (el) el.textContent = getCountdownText();
+    };
+    tick();
+    ui.countdownTimer = setInterval(tick, 1000);
+  }
+
+  function getFilteredFlashcards() {
+    const state = LearnJP.Storage.getState();
+    const cards = LearnJP.CourseData.flashcards.filter(function (c) {
+      return c.level === state.level;
+    });
+    if (ui.flashcardFilter === "learning") {
+      return cards.filter(function (c) {
+        return state.cardMastery[c.id] !== "easy";
+      });
+    }
+    if (ui.flashcardFilter === "mastered") {
+      return cards.filter(function (c) {
+        return state.cardMastery[c.id] === "easy";
+      });
+    }
+    return cards;
+  }
+
+  function audioButtonHtml(text, label) {
+    return (
+      '<button type="button" class="btn-audio" data-speak="' +
+      LearnJP.escapeHtml(text) +
+      '">🔊 ' +
+      LearnJP.escapeHtml(label || "朗讀") +
+      "</button>"
+    );
+  }
+
+  // ==================== View 1: Dashboard ====================
+  function renderDashboard() {
+    const state = LearnJP.Storage.getState();
+    const levelMeta = LearnJP.CourseData.levels[state.level];
+    const todayInfo = LearnJP.Storage.getTodayProgress();
+    const todayStr = todayInfo.todayStr;
+    const bundle = LearnJP.ChallengeData.getDailyBundle(todayStr, state.level);
+    const dailyScore = todayInfo.entry.completedLevels[state.level];
+    const dailyGoal = levelMeta.dailyXpGoal || 50;
+    const goalPct = Math.min(100, Math.round((todayInfo.todayXp / dailyGoal) * 100));
+
+    // 7-day dots
+    const weekdayNames = ["日", "一", "二", "三", "四", "五", "六"];
+    let weekDotsHtml = "";
+    for (let offset = -6; offset <= 0; offset++) {
+      const dStr = LearnJP.Storage.getTodayStr(offset);
+      const parts = dStr.split("-").map(Number);
+      const dObj = new Date(parts[0], parts[1] - 1, parts[2]);
+      const dayLabel = weekdayNames[dObj.getDay()];
+      const active = Boolean(state.activeDates && state.activeDates[dStr]);
+      weekDotsHtml +=
+        '<div class="week-dot ' +
+        (active ? "active " : "") +
+        (offset === 0 ? "today" : "") +
+        '">' +
+        '<div class="week-dot-circle">' +
+        (active ? "✓" : "") +
+        "</div>" +
+        "<span>" +
+        (offset === 0 ? "今" : dayLabel) +
+        "</span>" +
+        "</div>";
+    }
+
+    // Quests HTML
+    let questsHtml = "";
+    bundle.quests.forEach(function (q) {
+      const current = Math.min(q.target, todayInfo.entry.metrics[q.metric] || 0);
+      const done = current >= q.target;
+      const pct = Math.min(100, Math.round((current / q.target) * 100));
+      questsHtml +=
+        '<div class="quest-item ' +
+        (done ? "done" : "") +
+        '">' +
+        '<div class="quest-top">' +
+        "<span>" +
+        (done ? "✅ " : "🎯 ") +
+        LearnJP.escapeHtml(q.title) +
+        "</span>" +
+        '<span class="badge ' +
+        (done ? "badge-success" : "badge-neutral") +
+        '">+' +
+        q.xp +
+        " XP (" +
+        current +
+        "/" +
+        q.target +
+        ")</span>" +
+        "</div>" +
+        '<div class="progress-track"><div class="progress-fill ' +
+        (done ? "success" : "") +
+        '" style="width:' +
+        pct +
+        '%"></div></div>' +
+        "</div>";
+    });
+
+    // Next unit suggestion
+    const levelUnits = LearnJP.CourseData.units.filter(function (u) {
+      return u.level === state.level;
+    });
+    const nextUnit =
+      levelUnits.find(function (u) {
+        return !state.completedUnits[u.id];
+      }) || levelUnits[0];
+    const completedCount = levelUnits.filter(function (u) {
+      return Boolean(state.completedUnits[u.id]);
+    }).length;
+
+    const allCards = LearnJP.CourseData.flashcards.filter(function (c) {
+      return c.level === state.level;
+    });
+    const toReviewCount = allCards.filter(function (c) {
+      return state.cardMastery[c.id] !== "easy";
+    }).length;
+    const mistakeCount = (state.mistakes || []).length;
+
+    const expr = bundle.expression;
+
+    return (
+      '<div class="bento-grid">' +
+      // Welcome Banner
+      '<section class="card welcome-banner col-12">' +
+      '<div class="welcome-meta">' +
+      levelBadgeHtml(state.level) +
+      '<h1 class="welcome-title">歡迎來到日語道場！今天也一起精進吧</h1>' +
+      '<p class="welcome-sub">' +
+      LearnJP.escapeHtml(levelMeta.description) +
+      "</p>" +
+      '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">🎯 30秒程度測驗</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="courses">🗺️ 查看「' +
+      LearnJP.escapeHtml(levelMeta.shortName) +
+      '」全部單元</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="cloud">✨ AI 出題 / 雲端同步</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="goal-box">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:0.9rem;margin-bottom:6px">' +
+      "<span>🎯 今日學習目標</span>" +
+      "<span>" +
+      todayInfo.todayXp +
+      " / " +
+      dailyGoal +
+      " XP</span>" +
+      "</div>" +
+      '<div class="progress-track"><div class="progress-fill success" style="width:' +
+      goalPct +
+      '%"></div></div>' +
+      '<div class="week-dots">' +
+      weekDotsHtml +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      // Daily Challenge Hero
+      '<section class="card daily-hero-card col-7">' +
+      '<div class="card-title-row">' +
+      '<span class="countdown-pill">📅 ' +
+      LearnJP.escapeHtml(todayStr) +
+      ' · 每日更新</span>' +
+      '<span class="countdown-pill">⏳ 距離明日題庫更新 <strong id="daily-countdown">' +
+      getCountdownText() +
+      "</strong></span>" +
+      "</div>" +
+      '<h2 style="margin:6px 0 6px;font-size:1.45rem">⚡ 今日「' +
+      LearnJP.escapeHtml(levelMeta.shortName) +
+      '」每日挑戰</h2>' +
+      '<p class="text-muted-hero" style="margin:0 0 18px;font-size:0.95rem">' +
+      (dailyScore !== undefined
+        ? "你今天已完成此程度挑戰（最高得分 " + dailyScore + "/5），仍可隨時重玩複習或前往切換其他程度挑戰！"
+        : "精選 5 道綜合題（選擇、組句、聽力），每天午夜自動更新題目，維持你的連勝紀錄！") +
+      "</p>" +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">' +
+      '<button type="button" class="hero-btn-white" data-action="start-daily" data-level="' +
+      LearnJP.escapeHtml(state.level) +
+      '" data-date="' +
+      LearnJP.escapeHtml(todayStr) +
+      '">' +
+      (dailyScore !== undefined ? "🔄 再次挑戰今日題組 (+20 XP)" : "⚡ 立即開始今日挑戰 (5題)") +
+      "</button>" +
+      '<button type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.16);color:#fff;border-color:rgba(255,255,255,0.3)" data-nav="daily">預覽跨日更新 →</button>' +
+      "</div>" +
+      "</section>" +
+      // Daily Quests
+      '<section class="card col-5">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">📋 每日任務</h2>' +
+      '<span class="badge badge-neutral">達成自動領取 XP</span>' +
+      "</div>" +
+      '<div class="quest-list">' +
+      questsHtml +
+      "</div>" +
+      "</section>" +
+      // Daily Expression
+      '<section class="card col-12">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🌸 今日一句（毎日の一言）</h2>' +
+      audioButtonHtml(expr.jp, "朗讀慣用語") +
+      "</div>" +
+      '<div class="expr-jp">' +
+      LearnJP.formatRuby(expr.jp) +
+      "</div>" +
+      '<div class="expr-romaji">' +
+      LearnJP.escapeHtml(expr.reading) +
+      " · " +
+      LearnJP.escapeHtml(expr.romaji) +
+      "</div>" +
+      '<div class="expr-meaning">' +
+      LearnJP.escapeHtml(expr.meaning) +
+      "</div>" +
+      '<p class="expr-note">' +
+      LearnJP.escapeHtml(expr.note) +
+      "</p>" +
+      '<div class="expr-example">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+      "<span>" +
+      LearnJP.formatRuby(expr.exampleJp) +
+      "</span>" +
+      audioButtonHtml(expr.exampleJp, "例句發音") +
+      "</div>" +
+      '<div style="color:var(--text-muted);font-size:0.84rem;margin-top:4px">' +
+      LearnJP.escapeHtml(expr.exampleZh) +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      // Quick Jump Cards
+      '<section class="card col-12">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🚀 快速學習捷徑</h2>' +
+      "</div>" +
+      '<div class="quick-cards">' +
+      '<div class="quick-tile">' +
+      '<span class="badge badge-' +
+      LearnJP.escapeHtml(state.level) +
+      '">課程進度 ' +
+      completedCount +
+      "/" +
+      levelUnits.length +
+      "</span>" +
+      "<strong>" +
+      nextUnit.icon +
+      " " +
+      LearnJP.escapeHtml(nextUnit.title) +
+      "</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">' +
+      LearnJP.escapeHtml(nextUnit.subtitle) +
+      "</span>" +
+      '<div style="margin-top:auto;padding-top:6px">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="start-unit" data-unit="' +
+      LearnJP.escapeHtml(nextUnit.id) +
+      '">繼續闖關 →</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="quick-tile">' +
+      '<span class="badge badge-neutral">單字閃卡</span>' +
+      "<strong>待複習：" +
+      toReviewCount +
+      " / " +
+      allCards.length +
+      " 張</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">搭配例句朗讀與 SRS 熟練度評分記憶單字</span>' +
+      '<div style="margin-top:auto;padding-top:6px">' +
+      '<button type="button" class="btn btn-sm" data-nav="flashcards">打開閃卡 →</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="quick-tile">' +
+      '<span class="badge ' +
+      (mistakeCount > 0 ? "badge-warning" : "badge-success") +
+      '">錯題複習本</span>' +
+      "<strong>目前累積 " +
+      mistakeCount +
+      " 題</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">答錯題目會自動收錄，重練答對後自動消除</span>' +
+      '<div style="margin-top:auto;padding-top:6px">' +
+      '<button type="button" class="btn btn-sm" data-action="open-mistakes">前往複習 →</button>' +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      "</div>"
+    );
+  }
+
+  // ==================== View 2: Courses ====================
+  function renderCourses() {
+    const state = LearnJP.Storage.getState();
+    const levelMeta = LearnJP.CourseData.levels[state.level];
+    const units = LearnJP.CourseData.units.filter(function (u) {
+      return u.level === state.level;
+    });
+    const completed = units.filter(function (u) {
+      return Boolean(state.completedUnits[u.id]);
+    }).length;
+    const pct = units.length ? Math.round((completed / units.length) * 100) : 0;
+
+    let cardsHtml = "";
+    units.forEach(function (u) {
+      const done = state.completedUnits[u.id];
+      const badge = done
+        ? '<span class="badge badge-success">✅ 已通關 · 最佳 ' + done.bestScore + "/" + done.total + "</span>"
+        : '<span class="badge badge-neutral">尚未挑戰 · +' + u.xpReward + " XP</span>";
+      const vocabTags = u.vocabPreview
+        .map(function (v) {
+          return '<span class="badge badge-neutral">' + LearnJP.formatRuby(v.jp) + "</span>";
+        })
+        .join("");
+
+      cardsHtml +=
+        '<article class="card unit-card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span class="badge badge-' +
+        LearnJP.escapeHtml(u.level) +
+        '">單元 ' +
+        u.order +
+        "</span>" +
+        badge +
+        "</div>" +
+        '<div class="unit-header">' +
+        '<div class="unit-icon">' +
+        u.icon +
+        "</div>" +
+        "<div>" +
+        '<h2 class="unit-title">' +
+        LearnJP.escapeHtml(u.title) +
+        "</h2>" +
+        '<p class="unit-subtitle">' +
+        LearnJP.escapeHtml(u.subtitle) +
+        "</p>" +
+        "</div>" +
+        "</div>" +
+        '<div class="unit-tags">' +
+        vocabTags +
+        "</div>" +
+        '<div class="unit-actions">' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="preview-unit" data-unit="' +
+        LearnJP.escapeHtml(u.id) +
+        '">📖 文法與單字預習</button>' +
+        '<button type="button" class="btn btn-sm btn-primary" data-action="start-unit" data-unit="' +
+        LearnJP.escapeHtml(u.id) +
+        '">▶️ 開始闖關 (5題)</button>' +
+        "</div>" +
+        "</article>";
+    });
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">🗺️ 分級系統課程</h1>' +
+      '<p class="section-desc">' +
+      levelMeta.icon +
+      " 目前程度：<strong>" +
+      LearnJP.escapeHtml(levelMeta.name) +
+      "</strong> — " +
+      LearnJP.escapeHtml(levelMeta.description) +
+      "</p>" +
+      "</div>" +
+      '<div style="min-width:220px">' +
+      '<div style="display:flex;justify-content:space-between;font-size:0.84rem;font-weight:700;margin-bottom:5px">' +
+      "<span>本級通關進度</span><span>" +
+      completed +
+      " / " +
+      units.length +
+      " 單元 (" +
+      pct +
+      "%)</span></div>" +
+      '<div class="progress-track"><div class="progress-fill success" style="width:' +
+      pct +
+      '%"></div></div>' +
+      "</div>" +
+      "</div>" +
+      '<div class="level-tabs-bar">' +
+      '<div class="subtabs">' +
+      ["beginner", "intermediate", "advanced"]
+        .map(function (lvl) {
+          const m = LearnJP.CourseData.levels[lvl];
+          return (
+            '<button type="button" class="subtab-btn ' +
+            (state.level === lvl ? "active" : "") +
+            '" data-set-level="' +
+            lvl +
+            '">' +
+            m.icon +
+            " " +
+            LearnJP.escapeHtml(m.shortName) +
+            "</button>"
+          );
+        })
+        .join("") +
+      "</div>" +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">不確定程度？測驗看看 →</button>' +
+      "</div>" +
+      '<div class="units-grid">' +
+      cardsHtml +
+      "</div>"
+    );
+  }
+
+  // ==================== View 3: Daily Challenge ====================
+  function renderDaily() {
+    const state = LearnJP.Storage.getState();
+    const activeDateStr = LearnJP.Storage.getTodayStr(ui.dailyOffsetDays);
+    const isToday = ui.dailyOffsetDays === 0;
+    const entry = LearnJP.Storage.ensureDailyEntry(activeDateStr);
+    const bundle = LearnJP.ChallengeData.getDailyBundle(activeDateStr, state.level);
+    const expr = bundle.expression;
+
+    const levelsHtml = ["beginner", "intermediate", "advanced"]
+      .map(function (lvl) {
+        const meta = LearnJP.CourseData.levels[lvl];
+        const lvlBundle = LearnJP.ChallengeData.getDailyBundle(activeDateStr, lvl);
+        const score = entry.completedLevels && entry.completedLevels[lvl];
+        const firstPrompt = lvlBundle.questions[0] ? lvlBundle.questions[0].prompt : "";
+        return (
+          '<article class="card daily-level-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center">' +
+          levelBadgeHtml(lvl) +
+          (score !== undefined
+            ? '<span class="badge badge-success">✅ ' + score + "/5 分</span>"
+            : '<span class="badge badge-warning">未挑戰</span>') +
+          "</div>" +
+          '<h3 style="margin:2px 0;font-size:1.05rem">' +
+          LearnJP.escapeHtml(meta.name) +
+          " 挑戰</h3>" +
+          '<p style="margin:0;font-size:0.84rem;color:var(--text-muted)">今日首題預覽：' +
+          LearnJP.escapeHtml(firstPrompt) +
+          "</p>" +
+          '<div style="margin-top:auto;padding-top:6px">' +
+          '<button type="button" class="btn btn-primary" style="width:100%" data-action="start-daily" data-level="' +
+          lvl +
+          '" data-date="' +
+          LearnJP.escapeHtml(activeDateStr) +
+          '">' +
+          (score !== undefined ? "🔄 重玩此日題組" : "⚡ 開始挑戰 (5題)") +
+          "</button>" +
+          "</div>" +
+          "</article>"
+        );
+      })
+      .join("");
+
+    let questsHtml = "";
+    bundle.quests.forEach(function (q) {
+      const current = isToday ? Math.min(q.target, entry.metrics[q.metric] || 0) : 0;
+      const done = isToday && current >= q.target;
+      const pct = Math.min(100, Math.round((current / q.target) * 100));
+      questsHtml +=
+        '<div class="quest-item ' +
+        (done ? "done" : "") +
+        '">' +
+        '<div class="quest-top"><span>' +
+        (done ? "✅ " : "🎯 ") +
+        LearnJP.escapeHtml(q.title) +
+        '</span><span class="badge badge-neutral">+' +
+        q.xp +
+        " XP</span></div>" +
+        '<div class="progress-track"><div class="progress-fill ' +
+        (done ? "success" : "") +
+        '" style="width:' +
+        pct +
+        '%"></div></div>' +
+        "</div>";
+    });
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">⚡ 每日挑戰專區</h1>' +
+      '<p class="section-desc">每日自動依照日期輪換「5題綜合挑戰」、「每日一句」與「每日任務」，保持學習新鮮感。</p>' +
+      "</div>" +
+      '<span class="badge badge-neutral">⏳ 下次更新倒數：<strong id="daily-countdown">' +
+      getCountdownText() +
+      "</strong></span>" +
+      "</div>" +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="start-expansion-quiz">☁️ 挑戰雲端與 AI 擴充題 (' +
+      (LearnJP.CloudSync ? LearnJP.CloudSync.getExpansionQuestions(state.level).length : 0) +
+      "題)</button>" +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="cloud">✨ 前往 AI 即時出題 →</button>' +
+      "</div>" +
+      '<div class="date-preview-bar">' +
+      '<div class="date-display">' +
+      "<span>📅 " +
+      LearnJP.escapeHtml(activeDateStr) +
+      "</span>" +
+      (isToday
+        ? '<span class="badge badge-success">今日題庫</span>'
+        : '<span class="badge badge-warning">跨日預覽模式（' +
+          (ui.dailyOffsetDays > 0 ? "+" + ui.dailyOffsetDays : ui.dailyOffsetDays) +
+          " 天）</span>") +
+      "</div>" +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm" data-action="daily-offset" data-delta="-1">◀ 前一天</button>' +
+      '<button type="button" class="btn btn-sm" data-action="daily-offset" data-delta="1">明天 ▶</button>' +
+      (!isToday
+        ? '<button type="button" class="btn btn-sm btn-primary" data-action="daily-reset">回到今天</button>'
+        : "") +
+      "</div>" +
+      "</div>" +
+      '<div class="daily-levels-grid">' +
+      levelsHtml +
+      "</div>" +
+      '<div class="bento-grid">' +
+      '<section class="card col-7">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🌸 當日一句</h2>' +
+      audioButtonHtml(expr.jp, "朗讀慣用語") +
+      "</div>" +
+      '<div class="expr-jp">' +
+      LearnJP.formatRuby(expr.jp) +
+      "</div>" +
+      '<div class="expr-romaji">' +
+      LearnJP.escapeHtml(expr.reading) +
+      " · " +
+      LearnJP.escapeHtml(expr.romaji) +
+      "</div>" +
+      '<div class="expr-meaning">' +
+      LearnJP.escapeHtml(expr.meaning) +
+      "</div>" +
+      '<p class="expr-note">' +
+      LearnJP.escapeHtml(expr.note) +
+      "</p>" +
+      '<div class="expr-example">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+      "<span>" +
+      LearnJP.formatRuby(expr.exampleJp) +
+      "</span>" +
+      audioButtonHtml(expr.exampleJp, "例句發音") +
+      "</div>" +
+      '<div style="color:var(--text-muted);font-size:0.84rem;margin-top:4px">' +
+      LearnJP.escapeHtml(expr.exampleZh) +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      '<section class="card col-5">' +
+      '<div class="card-title-row"><h2 class="card-title">📋 當日任務組合</h2></div>' +
+      '<div class="quest-list">' +
+      questsHtml +
+      "</div>" +
+      "</section>" +
+      "</div>"
+    );
+  }
+
+  // ==================== View 4: Flashcards & Mistakes ====================
+  function renderFlashcards() {
+    const state = LearnJP.Storage.getState();
+    const mistakes = state.mistakes || [];
+    const levelMeta = LearnJP.CourseData.levels[state.level];
+
+    const headerHtml =
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">🗂️ 單字閃卡與錯題本</h1>' +
+      '<p class="section-desc">目前程度：' +
+      LearnJP.escapeHtml(levelMeta.name) +
+      " — 結合語音發音、高低音調標記與錯題自動收錄複習。</p>" +
+      "</div>" +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' +
+      (ui.flashcardSubtab === "cards" ? "active" : "") +
+      '" data-fc-subtab="cards">🗂️ 分級單字閃卡</button>' +
+      '<button type="button" class="subtab-btn ' +
+      (ui.flashcardSubtab === "mistakes" ? "active" : "") +
+      '" data-fc-subtab="mistakes">📓 錯題複習本 (' +
+      mistakes.length +
+      ")</button>" +
+      "</div>" +
+      "</div>";
+
+    if (ui.flashcardSubtab === "mistakes") {
+      if (!mistakes.length) {
+        return (
+          headerHtml +
+          '<div class="card" style="text-align:center;padding:44px 20px">' +
+          '<div style="font-size:2.4rem">✨</div>' +
+          "<h2>目前沒有待複習的錯題！</h2>" +
+          '<p style="color:var(--text-muted)">在課程測驗或每日挑戰答錯的題目會自動存放在這裡，方便隨時針對弱點重練。</p>' +
+          '<button type="button" class="btn btn-primary" data-nav="courses">前往課程闖關 →</button>' +
+          "</div>"
+        );
+      }
+
+      const listHtml = mistakes
+        .map(function (m) {
+          const q = m.question;
+          const answerText =
+            q.type === "builder"
+              ? q.answerTiles.join(" ")
+              : q.options[q.answer];
+          return (
+            '<div class="mistake-item">' +
+            '<div style="flex:1">' +
+            '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">' +
+            levelBadgeHtml(m.level) +
+            '<span class="badge badge-neutral">' +
+            LearnJP.escapeHtml(m.source) +
+            "</span>" +
+            '<span class="badge badge-warning">錯誤 ' +
+            (m.wrongCount || 1) +
+            " 次</span>" +
+            "</div>" +
+            '<div style="font-weight:700;margin-bottom:4px">' +
+            LearnJP.escapeHtml(q.prompt) +
+            "</div>" +
+            '<div style="font-size:0.92rem;color:var(--success);font-weight:700;margin-bottom:4px">正解：' +
+            LearnJP.formatRuby(answerText) +
+            "</div>" +
+            '<div style="font-size:0.86rem;color:var(--text-muted)">' +
+            LearnJP.escapeHtml(q.explanation) +
+            "</div>" +
+            "</div>" +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="remove-mistake" data-qid="' +
+            LearnJP.escapeHtml(q.id) +
+            '">已學會移除</button>' +
+            "</div>"
+          );
+        })
+        .join("");
+
+      return (
+        headerHtml +
+        '<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+        "<div><strong>錯題總數：" +
+        mistakes.length +
+        " 題</strong><div style=\"font-size:0.86rem;color:var(--text-muted)\">重練時答對的題目會自動從錯題本畢業移除！</div></div>" +
+        '<button type="button" class="btn btn-accent" data-action="start-mistake-quiz">🔥 開始錯題重練 (' +
+        mistakes.length +
+        "題)</button>" +
+        "</div>" +
+        '<div class="mistake-list">' +
+        listHtml +
+        "</div>"
+      );
+    }
+
+    // Flashcards Subtab
+    const allLevelCards = LearnJP.CourseData.flashcards.filter(function (c) {
+      return c.level === state.level;
+    });
+    const cards = getFilteredFlashcards();
+    if (ui.flashcardIndex >= cards.length) ui.flashcardIndex = 0;
+
+    const masteryMap = {
+      again: { label: "😓 待加強", cls: "badge-warning" },
+      good: { label: "🙂 熟悉", cls: "badge-intermediate" },
+      easy: { label: "🤩 已掌握", cls: "badge-success" }
+    };
+
+    if (!cards.length) {
+      return (
+        headerHtml +
+        '<div class="flashcard-stage">' +
+        '<div class="flashcard-controls-top">' +
+        '<div class="subtabs">' +
+        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "all" ? "active" : "") + '" data-fc-filter="all">全部 (' + allLevelCards.length + ")</button>" +
+        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "learning" ? "active" : "") + '" data-fc-filter="learning">待加強</button>' +
+        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "mastered" ? "active" : "") + '" data-fc-filter="mastered">已掌握</button>' +
+        "</div></div>" +
+        '<div class="card" style="text-align:center;padding:40px">' +
+        "<p>這個篩選分類目前沒有單字卡片。</p>" +
+        '<button type="button" class="btn btn-primary" data-fc-filter="all">顯示全部單字</button>' +
+        "</div></div>"
+      );
+    }
+
+    const card = cards[ui.flashcardIndex];
+    const mStatus = state.cardMastery[card.id];
+    const mInfo = mStatus ? masteryMap[mStatus] : { label: "新單字", cls: "badge-neutral" };
+
+    return (
+      headerHtml +
+      '<div class="flashcard-stage">' +
+      '<div class="flashcard-controls-top">' +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' +
+      (ui.flashcardFilter === "all" ? "active" : "") +
+      '" data-fc-filter="all">全部 (' +
+      allLevelCards.length +
+      ")</button>" +
+      '<button type="button" class="subtab-btn ' +
+      (ui.flashcardFilter === "learning" ? "active" : "") +
+      '" data-fc-filter="learning">待加強</button>' +
+      '<button type="button" class="subtab-btn ' +
+      (ui.flashcardFilter === "mastered" ? "active" : "") +
+      '" data-fc-filter="mastered">已掌握</button>' +
+      "</div>" +
+      '<span class="badge badge-neutral">第 ' +
+      (ui.flashcardIndex + 1) +
+      " / " +
+      cards.length +
+      " 張</span>" +
+      "</div>" +
+      '<div class="flashcard-scene" id="flashcard-scene" role="button" tabindex="0" aria-label="點擊翻轉單字卡">' +
+      '<div class="flashcard-inner ' +
+      (ui.flashcardFlipped ? "is-flipped" : "") +
+      '">' +
+      // Front
+      '<div class="flashcard-face flashcard-front">' +
+      '<div style="display:flex;gap:8px;align-items:center">' +
+      '<span class="badge badge-neutral">' +
+      LearnJP.escapeHtml(card.pos) +
+      "</span>" +
+      '<span class="badge ' +
+      mInfo.cls +
+      '">' +
+      mInfo.label +
+      "</span>" +
+      "</div>" +
+      '<div class="fc-word">' +
+      LearnJP.formatRuby(card.word) +
+      "</div>" +
+      audioButtonHtml(card.word, "單字發音") +
+      '<div class="fc-tap-hint">👆 點擊卡片翻面查看讀音、意思與例句</div>' +
+      "</div>" +
+      // Back
+      '<div class="flashcard-face flashcard-back">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+      "<div>" +
+      '<span style="font-size:1.1rem;font-weight:700">' +
+      LearnJP.escapeHtml(card.reading) +
+      "</span> " +
+      '<span class="badge badge-neutral">音調 ' +
+      LearnJP.escapeHtml(card.pitch) +
+      "</span>" +
+      "</div>" +
+      audioButtonHtml(card.word, "單字發音") +
+      "</div>" +
+      '<div class="fc-meaning">' +
+      LearnJP.escapeHtml(card.meaning) +
+      "</div>" +
+      '<div class="fc-example-box">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+      '<span style="font-weight:700;font-size:1rem">' +
+      LearnJP.formatRuby(card.exampleJp) +
+      "</span>" +
+      audioButtonHtml(card.exampleJp, "例句") +
+      "</div>" +
+      '<div style="font-size:0.86rem;color:var(--text-muted);margin-top:4px">' +
+      LearnJP.escapeHtml(card.exampleZh) +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      '<div class="flashcard-srs-bar">' +
+      '<button type="button" class="btn btn-sm" style="border-color:var(--warning);color:var(--warning)" data-rate-card="again" data-card-id="' +
+      LearnJP.escapeHtml(card.id) +
+      '">😓 還不熟</button>' +
+      '<button type="button" class="btn btn-sm" style="border-color:var(--primary);color:var(--primary)" data-rate-card="good" data-card-id="' +
+      LearnJP.escapeHtml(card.id) +
+      '">🙂 熟悉</button>' +
+      '<button type="button" class="btn btn-sm" style="border-color:var(--success);color:var(--success)" data-rate-card="easy" data-card-id="' +
+      LearnJP.escapeHtml(card.id) +
+      '">🤩 已掌握</button>' +
+      "</div>" +
+      '<div class="flashcard-nav-bar">' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="-1">◀ 上一張</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="flip-card">🔄 翻面</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="1">下一張 ▶</button>' +
+      "</div>" +
+      "</div>"
+    );
+  }
+
+  // ==================== View 5: Kana Chart ====================
+  function renderKana() {
+    const data = LearnJP.KanaData;
+    const list = data[ui.kanaCategory] || data.seion;
+    if (!ui.selectedKana) {
+      ui.selectedKana = data.seion[0];
+    }
+    const sel = ui.selectedKana;
+    const isYouon = ui.kanaCategory === "youon";
+
+    const colHeaders = isYouon
+      ? '<div class="kana-col-headers" style="grid-template-columns:repeat(3,1fr)"><span>ya 音</span><span>yu 音</span><span>yo 音</span></div>'
+      : '<div class="kana-col-headers"><span>あ段 (a)</span><span>い段 (i)</span><span>う段 (u)</span><span>え段 (e)</span><span>お段 (o)</span></div>';
+
+    const cellsHtml = list
+      .map(function (item, idx) {
+        if (!item) {
+          return '<div class="kana-spacer" aria-hidden="true"></div>';
+        }
+        const isSel = sel && sel.hira === item.hira && sel.romaji === item.romaji;
+        let mainGlyph = item.hira;
+        let subGlyph = "";
+        if (ui.kanaScript === "kata") {
+          mainGlyph = item.kata;
+        } else if (ui.kanaScript === "both") {
+          mainGlyph = item.hira;
+          subGlyph = item.kata;
+        }
+        return (
+          '<button type="button" class="kana-cell ' +
+          (isSel ? "active" : "") +
+          '" data-kana-cat="' +
+          ui.kanaCategory +
+          '" data-kana-idx="' +
+          idx +
+          '">' +
+          '<span class="kana-char">' +
+          LearnJP.escapeHtml(mainGlyph) +
+          "</span>" +
+          (subGlyph ? '<span class="kana-char-sub">' + LearnJP.escapeHtml(subGlyph) + "</span>" : "") +
+          '<span class="kana-romaji">' +
+          LearnJP.escapeHtml(item.romaji) +
+          "</span>" +
+          "</button>"
+        );
+      })
+      .join("");
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">あ 五十音互動圖鑑</h1>' +
+      '<p class="section-desc">點擊任意假名即可聆聽標準發音，並查看漢字字源記憶法與常用例字。</p>' +
+      "</div>" +
+      '<button type="button" class="btn btn-accent" data-action="start-kana-quiz">⚡ 五十音快問快答 (5題)</button>' +
+      "</div>" +
+      '<div class="kana-toolbar">' +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaCategory === "seion" ? "active" : "") + '" data-kana-tab="seion">清音 (46)</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaCategory === "dakuon" ? "active" : "") + '" data-kana-tab="dakuon">濁音・半濁音 (25)</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaCategory === "youon" ? "active" : "") + '" data-kana-tab="youon">拗音 (33)</button>' +
+      "</div>" +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaScript === "hira" ? "active" : "") + '" data-kana-script="hira">平假名</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaScript === "kata" ? "active" : "") + '" data-kana-script="kata">片假名</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanaScript === "both" ? "active" : "") + '" data-kana-script="both">平片對照</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="kana-layout">' +
+      '<div class="card">' +
+      colHeaders +
+      '<div class="' +
+      (isYouon ? "kana-grid-3" : "kana-grid-5") +
+      '">' +
+      cellsHtml +
+      "</div>" +
+      "</div>" +
+      '<aside class="card kana-inspector">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🔍 假名詳解</h2>' +
+      audioButtonHtml(sel.hira, "發音") +
+      "</div>" +
+      '<div class="kana-big-preview">' +
+      '<div style="text-align:center"><div class="kana-big-glyph">' +
+      LearnJP.escapeHtml(sel.hira) +
+      '</div><div style="font-size:0.75rem;color:var(--text-muted)">平假名</div></div>' +
+      '<div style="text-align:center"><div class="kana-big-glyph">' +
+      LearnJP.escapeHtml(sel.kata) +
+      '</div><div style="font-size:0.75rem;color:var(--text-muted)">片假名</div></div>' +
+      "</div>" +
+      '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:0.92rem">' +
+      "<span>羅馬拼音</span><strong>" +
+      LearnJP.escapeHtml(sel.romaji) +
+      "</strong></div>" +
+      (sel.originHira
+        ? '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:0.92rem">' +
+          "<span>演變漢字字源</span><strong>平「" +
+          LearnJP.escapeHtml(sel.originHira) +
+          "」/ 片「" +
+          LearnJP.escapeHtml(sel.originKata) +
+          "」</strong></div>"
+        : "") +
+      (sel.tip
+        ? '<p style="font-size:0.88rem;color:var(--text-muted);margin:10px 0">' +
+          "💡 " +
+          LearnJP.escapeHtml(sel.tip) +
+          "</p>"
+        : "") +
+      '<div class="expr-example" style="margin-top:10px">' +
+      '<div style="font-size:0.78rem;color:var(--text-subtle);margin-bottom:4px">代表單字</div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+      "<strong>" +
+      LearnJP.formatRuby(sel.example) +
+      "</strong>" +
+      audioButtonHtml(sel.example.split(" ")[0], "單字") +
+      "</div>" +
+      "</div>" +
+      "</aside>" +
+      "</div>"
+    );
+  }
+
+  // ==================== View 6: Cloud Sync & AI Generator ====================
+  function renderCloud() {
+    const state = LearnJP.Storage.getState();
+    const cs = LearnJP.CloudSync ? LearnJP.CloudSync.getState() : { status: "idle", version: "-", stats: {} };
+    const aiStats = LearnJP.AiGenerator ? LearnJP.AiGenerator.getStats() : { totalQuestions: 0, totalFlashcards: 0 };
+    const hasKey = LearnJP.AiGenerator ? LearnJP.AiGenerator.hasApiKey() : false;
+    const maskedKey = LearnJP.AiGenerator ? LearnJP.AiGenerator.getMaskedKey() : "";
+    const customUrl = LearnJP.CloudSync ? LearnJP.CloudSync.getCustomUrl() : "";
+    const expCount = LearnJP.CloudSync ? LearnJP.CloudSync.getExpansionQuestions(state.level).length : 0;
+
+    const statusBadgeMap = {
+      synced: '<span class="badge badge-success">✅ 雲端已同步最新題庫</span>',
+      syncing: '<span class="badge badge-warning">🔄 正在連線同步⋯⋯</span>',
+      cached: '<span class="badge badge-intermediate">💾 使用離線快取題庫</span>',
+      local: '<span class="badge badge-neutral">💻 本機開啟模式</span>',
+      error: '<span class="badge badge-warning">⚠️ 連線同步失敗（已啟用離線題庫）</span>',
+      idle: '<span class="badge badge-neutral">準備就緒</span>'
+    };
+
+    const topicPresets = ["旅行點餐與交通", "日本便利商店與購物", "職場敬語與電話應對", "動畫日常口語", "醫療與緊急求助", "JLPT 高頻易錯文法"];
+    const topicChipsHtml = topicPresets
+      .map(function (t) {
+        return (
+          '<button type="button" class="topic-chip ' +
+          (ui.aiTopic === t ? "active" : "") +
+          '" data-ai-topic="' +
+          LearnJP.escapeHtml(t) +
+          '">' +
+          LearnJP.escapeHtml(t) +
+          "</button>"
+        );
+      })
+      .join("");
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">☁️ 雲端題庫同步與 AI 出題中心</h1>' +
+      '<p class="section-desc">結合遠端雲端題庫自動更新與 Gemini AI 即時出題，並支援跨裝置同步碼備份學習進度。</p>' +
+      "</div>" +
+      (statusBadgeMap[cs.status] || "") +
+      "</div>" +
+      '<div class="bento-grid">' +
+      // Section 1: Cloud Sync
+      '<section class="card col-6">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🌐 雲端題庫自動同步</h2>' +
+      '<span class="badge badge-neutral">' +
+      LearnJP.escapeHtml(cs.version || "內建") +
+      "</span>" +
+      "</div>" +
+      '<p style="margin:0;font-size:0.9rem;color:var(--text-muted)">每次連網開啟網站時會自動向雲端拉取最新題包（<code>data/remote-pack.json</code>）與自訂試算表題庫，並快取於裝置離線可用。</p>' +
+      '<div class="cloud-stat-grid">' +
+      '<div class="cloud-stat-box"><div class="cloud-stat-num">' +
+      (cs.stats.cloudQuestions || 0) +
+      '</div><div class="cloud-stat-label">雲端擴充題數</div></div>' +
+      '<div class="cloud-stat-box"><div class="cloud-stat-num">' +
+      (cs.stats.cloudExpressions || 0) +
+      '</div><div class="cloud-stat-label">雲端每日一句</div></div>' +
+      '<div class="cloud-stat-box"><div class="cloud-stat-num">' +
+      (cs.stats.cloudFlashcards || 0) +
+      '</div><div class="cloud-stat-label">雲端單字卡</div></div>' +
+      "</div>" +
+      (cs.lastSyncedAt
+        ? '<div style="font-size:0.82rem;color:var(--text-subtle);margin-bottom:10px">最後同步時間：' +
+          LearnJP.escapeHtml(cs.lastSyncedAt) +
+          "</div>"
+        : "") +
+      (cs.lastError
+        ? '<div style="font-size:0.82rem;color:var(--danger);margin-bottom:10px">錯誤訊息：' +
+          LearnJP.escapeHtml(cs.lastError) +
+          "</div>"
+        : "") +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">' +
+      '<button type="button" class="btn btn-primary ' +
+      (ui.syncing ? "is-loading" : "") +
+      '" data-action="sync-cloud-now">' +
+      (ui.syncing ? "⏳ 同步中..." : "🔄 立即同步最新題庫") +
+      "</button>" +
+      '<button type="button" class="btn btn-accent" data-action="start-expansion-quiz" ' +
+      (expCount === 0 ? "disabled" : "") +
+      ">⚡ 挑戰本級雲端與AI題 (" +
+      expCount +
+      "題)</button>" +
+      "</div>" +
+      '<div style="border-top:1px solid var(--border);padding-top:14px">' +
+      '<label for="custom-source-url" style="display:block;font-weight:700;font-size:0.88rem;margin-bottom:6px">自訂遠端題庫網址（選填：Google 試算表發布之 CSV 或 JSON 網址）</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<input id="custom-source-url" type="url" class="input-field" style="flex:1;min-width:200px" placeholder="https://docs.google.com/spreadsheets/.../pub?output=csv" value="' +
+      LearnJP.escapeHtml(customUrl) +
+      '">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="save-custom-url">儲存並同步</button>' +
+      "</div>" +
+      '<div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="download-csv-template">📥 下載試算表 CSV 範本</button>' +
+      '<span style="font-size:0.78rem;color:var(--text-subtle)">組句題的詞彙碎片請用分號 <code>;</code> 分隔</span>' +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      // Section 2: AI Live Question Generator
+      '<section class="card ai-hero-card col-6">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">✨ AI 線上即時出題（Gemini）</h2>' +
+      '<span class="badge ' +
+      (hasKey ? "badge-success" : "badge-warning") +
+      '">' +
+      (hasKey ? "🔑 已綁定 " + LearnJP.escapeHtml(maskedKey) : "未設定 API Key") +
+      "</span>" +
+      "</div>" +
+      '<p style="margin:0;font-size:0.9rem;color:var(--text-muted)">連網即時依照你指定的主題與目前程度（' +
+      LearnJP.escapeHtml(LearnJP.CourseData.levels[state.level].shortName) +
+      "）生成全新互動測驗或主題閃卡，並自動收錄至本機題庫。</p>" +
+      '<div class="topic-chips">' +
+      topicChipsHtml +
+      "</div>" +
+      '<label for="ai-topic-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:5px">自訂出題主題</label>' +
+      '<input id="ai-topic-input" type="text" class="input-field" placeholder="例如：東京自由行點餐、日本求職面試、N3 敬語⋯⋯" value="' +
+      LearnJP.escapeHtml(ui.aiTopic) +
+      '">' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">' +
+      '<button type="button" class="btn btn-primary ' +
+      (ui.aiLoading ? "is-loading" : "") +
+      '" data-action="ai-generate-quiz">' +
+      (ui.aiLoading ? "✨ AI 出題中..." : "⚡ AI 生成 5 題並立即測驗") +
+      "</button>" +
+      '<button type="button" class="btn btn-ghost ' +
+      (ui.aiLoading ? "is-loading" : "") +
+      '" data-action="ai-generate-cards">' +
+      (ui.aiLoading ? "⏳ 生成中..." : "🗂️ AI 生成 6 張主題閃卡") +
+      "</button>" +
+      "</div>" +
+      '<div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:12px">已累積 AI 生成：<strong>' +
+      aiStats.totalQuestions +
+      "</strong> 題測驗、<strong>" +
+      aiStats.totalFlashcards +
+      '</strong> 張閃卡' +
+      (aiStats.totalQuestions + aiStats.totalFlashcards > 0
+        ? ' · <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:0.76rem" data-action="clear-ai-bank">清空 AI 題庫</button>'
+        : "") +
+      "</div>" +
+      '<div style="border-top:1px solid var(--border);padding-top:12px">' +
+      '<label for="gemini-key-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:5px">Gemini API Key（僅存於本機瀏覽器，絕不會隨進度備份外傳）</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<input id="gemini-key-input" type="password" class="input-field" style="flex:1;min-width:180px" placeholder="' +
+      (hasKey ? "已儲存 (" + LearnJP.escapeHtml(maskedKey) + ")，可輸入新金鑰覆蓋" : "貼上 AIzaSy... 開頭的 Gemini API Key") +
+      '">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="save-gemini-key">儲存金鑰</button>' +
+      (hasKey ? '<button type="button" class="btn btn-sm btn-ghost" data-action="clear-gemini-key">清除</button>' : "") +
+      "</div>" +
+      "</div>" +
+      "</section>" +
+      // Section 3: Cross-device Progress Sync Code & Backup
+      '<section class="card col-12">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">📱 手機 ⇄ 電腦學習進度轉移與備份</h2>' +
+      '<span class="badge badge-neutral">不含私密 API Key</span>' +
+      "</div>" +
+      '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">想在手機與電腦之間同步 XP、連勝天數、通關單元與錯題本？產生一組同步碼貼到另一台裝置即可還原！</p>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
+      '<button type="button" class="btn btn-primary" data-action="generate-sync-code">📋 產生並複製同步碼</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="export-backup-json">📤 下載進度備份 (.json)</button>' +
+      '<label class="btn btn-ghost" style="margin:0">📥 匯入備份檔 (.json)<input type="file" id="import-backup-file" accept=".json,application/json" hidden></label>' +
+      "</div>" +
+      '<label for="sync-code-box" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:5px">同步碼輸入 / 檢視區（<code>LJ1:...</code>）</label>' +
+      '<textarea id="sync-code-box" class="textarea-field" placeholder="點擊上方「產生並複製同步碼」，或將另一台裝置的同步碼貼到此處⋯⋯">' +
+      LearnJP.escapeHtml(ui.lastSyncCode || "") +
+      "</textarea>" +
+      '<div style="display:flex;justify-content:flex-end;margin-top:10px">' +
+      '<button type="button" class="btn btn-accent" data-action="import-sync-code">🔄 貼上並還原學習進度</button>' +
+      "</div>" +
+      "</section>" +
+      "</div>"
+    );
+  }
+
+  function renderCurrentView() {
+    const container = byId("view-container");
+    if (!container) return;
+    updateHeader();
+    if (ui.view === "dashboard" || ui.view === "daily") {
+      startCountdownTimer();
+    } else {
+      stopCountdownTimer();
+    }
+
+    if (ui.view === "dashboard") container.innerHTML = renderDashboard();
+    else if (ui.view === "courses") container.innerHTML = renderCourses();
+    else if (ui.view === "daily") container.innerHTML = renderDaily();
+    else if (ui.view === "flashcards") container.innerHTML = renderFlashcards();
+    else if (ui.view === "kana") container.innerHTML = renderKana();
+    else if (ui.view === "cloud") container.innerHTML = renderCloud();
+  }
+
+  // ==================== Lesson Preview Modal ====================
+  function openLessonPreview(unitId) {
+    const unit = LearnJP.CourseData.units.find(function (u) {
+      return u.id === unitId;
+    });
+    if (!unit) return;
+    const modal = byId("lesson-preview-modal");
+    const body = byId("lesson-preview-body");
+    if (!modal || !body) return;
+
+    const grammarHtml = unit.grammarNotes
+      .map(function (g) {
+        return (
+          '<div class="grammar-note-card">' +
+          '<div style="font-weight:800;color:var(--primary);margin-bottom:4px">' +
+          LearnJP.escapeHtml(g.pattern) +
+          "</div>" +
+          '<div style="font-size:0.9rem;margin-bottom:8px">' +
+          LearnJP.escapeHtml(g.explain) +
+          "</div>" +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.92rem;background:var(--surface);padding:8px 10px;border-radius:8px;border:1px solid var(--border)">' +
+          "<span>" +
+          LearnJP.formatRuby(g.example) +
+          "</span>" +
+          audioButtonHtml(g.example.split("（")[0], "聽例句") +
+          "</div>" +
+          "</div>"
+        );
+      })
+      .join("");
+
+    const vocabHtml = unit.vocabPreview
+      .map(function (v) {
+        return (
+          '<div class="vocab-mini-card">' +
+          "<div>" +
+          '<div style="font-weight:800">' +
+          LearnJP.formatRuby(v.jp) +
+          "</div>" +
+          '<div style="font-size:0.8rem;color:var(--text-muted)">' +
+          LearnJP.escapeHtml(v.romaji) +
+          " · " +
+          LearnJP.escapeHtml(v.meaning) +
+          "</div>" +
+          "</div>" +
+          audioButtonHtml(v.jp, "讀") +
+          "</div>"
+        );
+      })
+      .join("");
+
+    body.innerHTML =
+      '<div class="modal-top">' +
+      '<div style="display:flex;align-items:center;gap:10px">' +
+      levelBadgeHtml(unit.level) +
+      '<h2 id="lesson-preview-title" style="margin:0;font-size:1.25rem">' +
+      unit.icon +
+      " " +
+      LearnJP.escapeHtml(unit.title) +
+      "</h2>" +
+      "</div>" +
+      '<button type="button" class="btn btn-sm btn-ghost" data-close-modal="lesson-preview-modal">✕ 關閉</button>' +
+      "</div>" +
+      '<div><h3 style="margin:4px 0 8px;font-size:1rem">📘 重點文法解析</h3>' +
+      grammarHtml +
+      "</div>" +
+      '<div><h3 style="margin:4px 0 8px;font-size:1rem">📝 核心單字預習</h3><div class="vocab-preview-grid">' +
+      vocabHtml +
+      "</div></div>" +
+      '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px">' +
+      '<button type="button" class="btn btn-ghost" data-close-modal="lesson-preview-modal">稍後練習</button>' +
+      '<button type="button" class="btn btn-primary" data-action="start-unit-from-preview" data-unit="' +
+      LearnJP.escapeHtml(unit.id) +
+      '">▶️ 開始單元測驗 (5題)</button>' +
+      "</div>";
+
+    modal.hidden = false;
+  }
+
+  // ==================== Placement Quiz Modal ====================
+  function openPlacementModal() {
+    ui.placement = {
+      index: 0,
+      answers: []
+    };
+    renderPlacementModal();
+    const modal = byId("placement-modal");
+    if (modal) modal.hidden = false;
+  }
+
+  function renderPlacementModal() {
+    const body = byId("placement-modal-body");
+    if (!body || !ui.placement) return;
+    const qs = LearnJP.CourseData.placementQuestions;
+    const idx = ui.placement.index;
+
+    if (idx >= qs.length) {
+      // Score calculation: q0(N5), q1(N4-N3), q2(N2-N1)
+      const a = ui.placement.answers;
+      let recLevel = "beginner";
+      if (a[0] && a[1] && a[2]) recLevel = "advanced";
+      else if (a[0] && a[1]) recLevel = "intermediate";
+      const recMeta = LearnJP.CourseData.levels[recLevel];
+
+      body.innerHTML =
+        '<div class="modal-top">' +
+        '<h2 id="placement-modal-title" style="margin:0">🎯 程度診斷結果</h2>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-close-modal="placement-modal">✕</button>' +
+        "</div>" +
+        '<div style="text-align:center;padding:18px 8px">' +
+        '<div style="font-size:2.6rem">' +
+        recMeta.icon +
+        "</div>" +
+        '<h3 style="margin:8px 0">建議你從「' +
+        LearnJP.escapeHtml(recMeta.name) +
+        "」開始！</h3>" +
+        '<p style="color:var(--text-muted)">' +
+        LearnJP.escapeHtml(recMeta.description) +
+        "</p>" +
+        '<p style="font-size:0.88rem;color:var(--text-subtle)">答對題數：' +
+        a.filter(Boolean).length +
+        " / " +
+        qs.length +
+        "（你隨時都可以在頂部切換列自由調整程度）</p>" +
+        "</div>" +
+        '<div style="display:flex;justify-content:center;gap:10px">' +
+        '<button type="button" class="btn btn-primary" data-action="apply-placement" data-level="' +
+        recLevel +
+        '">套用此程度並開始學習 →</button>' +
+        "</div>";
+      return;
+    }
+
+    const q = qs[idx];
+    const optsHtml = q.options
+      .map(function (opt, i) {
+        return (
+          '<button type="button" class="quiz-option" data-place-opt="' +
+          i +
+          '"><span class="option-index">' +
+          String.fromCharCode(65 + i) +
+          "</span><span>" +
+          LearnJP.formatRuby(opt) +
+          "</span></button>"
+        );
+      })
+      .join("");
+
+    body.innerHTML =
+      '<div class="modal-top">' +
+      '<h2 id="placement-modal-title" style="margin:0;font-size:1.1rem">🎯 30秒程度測驗 (' +
+      (idx + 1) +
+      "/" +
+      qs.length +
+      ")</h2>" +
+      '<button type="button" class="btn btn-sm btn-ghost" data-close-modal="placement-modal">✕ 取消</button>' +
+      "</div>" +
+      '<p class="quiz-question-prompt">' +
+      LearnJP.escapeHtml(q.prompt) +
+      "</p>" +
+      '<div class="quiz-jp-box"><span>' +
+      LearnJP.formatRuby(q.jpSentence) +
+      "</span></div>" +
+      '<div class="quiz-options">' +
+      optsHtml +
+      "</div>";
+  }
+
+  // ==================== Interactive Quiz Engine ====================
+  function startQuiz(config) {
+    if (!config || !config.questions || !config.questions.length) {
+      showToast("目前沒有可用的題目。");
+      return;
+    }
+    ui.quiz = {
+      title: config.title,
+      mode: config.mode, // "unit" | "daily" | "mistakes" | "kana"
+      level: config.level || LearnJP.Storage.getState().level,
+      unitId: config.unitId || null,
+      dateStr: config.dateStr || LearnJP.Storage.getTodayStr(0),
+      xpReward: config.xpReward || 35,
+      questions: config.questions,
+      index: 0,
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      earnedXp: 0,
+      answered: false,
+      isCorrect: false,
+      selectedOption: null,
+      placedIndices: [],
+      showListeningHint: false,
+      finished: false,
+      autoSpokenIndex: -1
+    };
+
+    const modal = byId("quiz-modal");
+    if (modal) modal.hidden = false;
+    renderQuizModal();
+  }
+
+  function renderQuizModal() {
+    const body = byId("quiz-modal-body");
+    const qz = ui.quiz;
+    if (!body || !qz) return;
+
+    if (qz.finished) {
+      const total = qz.questions.length;
+      const pct = Math.round((qz.score / total) * 100);
+      body.innerHTML =
+        '<div class="modal-top">' +
+        '<h2 id="quiz-modal-title" style="margin:0">' +
+        LearnJP.escapeHtml(qz.title) +
+        "</h2>" +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="close-quiz">✕</button>' +
+        "</div>" +
+        '<div style="text-align:center;padding:18px 8px">' +
+        '<div style="font-size:3rem">' +
+        (pct >= 80 ? "🎉" : pct >= 60 ? "👏" : "💪") +
+        "</div>" +
+        '<h3 style="margin:8px 0;font-size:1.45rem">' +
+        (pct >= 80 ? "太棒了！表現非常出色！" : "完成練習！繼續保持！") +
+        "</h3>" +
+        '<div style="display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin:14px 0">' +
+        '<span class="stat-chip">✅ 答對 ' +
+        qz.score +
+        " / " +
+        total +
+        " 題 (" +
+        pct +
+        "%)</span>" +
+        '<span class="stat-chip xp">⭐ 獲得 +' +
+        qz.earnedXp +
+        " XP</span>" +
+        '<span class="stat-chip streak">🔥 最高連對 ' +
+        qz.maxCombo +
+        " 題</span>" +
+        "</div>" +
+        '<p style="font-size:0.9rem;color:var(--text-muted)">' +
+        (qz.score < total && qz.mode !== "kana"
+          ? "答錯的題目已自動收入「單字閃卡 → 錯題複習本」，隨時可重練補強！"
+          : "所有題目都已紮實掌握，XP 與連續天數已同步更新！") +
+        "</p>" +
+        "</div>" +
+        '<div style="display:flex;justify-content:center;gap:10px">' +
+        '<button type="button" class="btn btn-primary" data-action="close-quiz">返回學習頁面</button>' +
+        "</div>";
+      return;
+    }
+
+    const q = qz.questions[qz.index];
+    const total = qz.questions.length;
+    const progressPct = Math.round(((qz.index + (qz.answered ? 1 : 0)) / total) * 100);
+
+    let questionBodyHtml = "";
+
+    if (q.type === "choice") {
+      const jpBox = q.jpSentence
+        ? '<div class="quiz-jp-box"><span>' +
+          LearnJP.formatRuby(q.jpSentence) +
+          "</span>" +
+          (q.audioText ? audioButtonHtml(q.audioText, "朗讀") : "") +
+          "</div>"
+        : "";
+      const opts = q.options
+        .map(function (opt, i) {
+          let cls = "quiz-option";
+          if (qz.answered) {
+            if (i === q.answer) cls += " correct";
+            else if (i === qz.selectedOption) cls += " wrong";
+          } else if (i === qz.selectedOption) {
+            cls += " selected";
+          }
+          return (
+            '<button type="button" class="' +
+            cls +
+            '" data-quiz-opt="' +
+            i +
+            '" ' +
+            (qz.answered ? "disabled" : "") +
+            '><span class="option-index">' +
+            String.fromCharCode(65 + i) +
+            "</span><span>" +
+            LearnJP.formatRuby(opt) +
+            "</span></button>"
+          );
+        })
+        .join("");
+      questionBodyHtml = jpBox + '<div class="quiz-options">' + opts + "</div>";
+    } else if (q.type === "listening") {
+      if (qz.autoSpokenIndex !== qz.index) {
+        qz.autoSpokenIndex = qz.index;
+        setTimeout(function () {
+          if (ui.quiz && ui.quiz.index === qz.index && !ui.quiz.finished) {
+            LearnJP.Audio.speak(q.audioText, undefined, true);
+          }
+        }, 120);
+      }
+      const opts = q.options
+        .map(function (opt, i) {
+          let cls = "quiz-option";
+          if (qz.answered) {
+            if (i === q.answer) cls += " correct";
+            else if (i === qz.selectedOption) cls += " wrong";
+          }
+          return (
+            '<button type="button" class="' +
+            cls +
+            '" data-quiz-opt="' +
+            i +
+            '" ' +
+            (qz.answered ? "disabled" : "") +
+            '><span class="option-index">' +
+            String.fromCharCode(65 + i) +
+            "</span><span>" +
+            LearnJP.formatRuby(opt) +
+            "</span></button>"
+          );
+        })
+        .join("");
+
+      questionBodyHtml =
+        '<div class="listening-box">' +
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">' +
+        '<button type="button" class="btn btn-primary" data-speak="' +
+        LearnJP.escapeHtml(q.audioText) +
+        '">🔊 播放 / 重聽日語</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="toggle-listen-hint">' +
+        (qz.showListeningHint ? "🙈 隱藏語音文字提示" : "💡 沒有聲音？顯示語音提示") +
+        "</button>" +
+        "</div>" +
+        (qz.showListeningHint
+          ? '<div style="margin-top:6px;font-size:0.95rem;font-weight:700;color:var(--primary)">' +
+            LearnJP.escapeHtml(q.audioText) +
+            (q.phoneticHint
+              ? '<div style="font-size:0.82rem;color:var(--text-muted);font-weight:500">' +
+                LearnJP.escapeHtml(q.phoneticHint) +
+                "</div>"
+              : "") +
+            "</div>"
+          : "") +
+        "</div>" +
+        '<div class="quiz-options">' +
+        opts +
+        "</div>";
+    } else if (q.type === "builder") {
+      const placedHtml = qz.placedIndices.length
+        ? qz.placedIndices
+            .map(function (tileIdx, pos) {
+              return (
+                '<button type="button" class="word-tile placed" data-remove-tile="' +
+                pos +
+                '" ' +
+                (qz.answered ? "disabled" : "") +
+                ">" +
+                LearnJP.formatRuby(q.tiles[tileIdx]) +
+                "</button>"
+              );
+            })
+            .join("")
+        : '<span style="color:var(--text-subtle);font-size:0.9rem">請依序點擊下方詞彙卡組出完整日語句子⋯⋯</span>';
+
+      const bankHtml = q.tiles
+        .map(function (tileText, tileIdx) {
+          const used = qz.placedIndices.indexOf(tileIdx) !== -1;
+          return (
+            '<button type="button" class="word-tile" data-pick-tile="' +
+            tileIdx +
+            '" ' +
+            (used || qz.answered ? "disabled" : "") +
+            ">" +
+            LearnJP.formatRuby(tileText) +
+            "</button>"
+          );
+        })
+        .join("");
+
+      questionBodyHtml =
+        '<div class="builder-answer-zone">' +
+        placedHtml +
+        "</div>" +
+        '<div class="builder-bank">' +
+        bankHtml +
+        "</div>" +
+        (!qz.answered
+          ? '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="clear-builder">↺ 清空重排</button>' +
+            '<button type="button" class="btn btn-primary" data-action="submit-builder" ' +
+            (qz.placedIndices.length === 0 ? "disabled" : "") +
+            ">確認送出答案</button>" +
+            "</div>"
+          : "");
+    }
+
+    let feedbackHtml = "";
+    if (qz.answered) {
+      const correctStr =
+        q.type === "builder" ? q.answerTiles.join(" ") : q.options[q.answer];
+      feedbackHtml =
+        '<div class="quiz-feedback ' +
+        (qz.isCorrect ? "correct" : "wrong") +
+        '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span class="feedback-title">' +
+        (qz.isCorrect ? "✅ 答對了！" : "❌ 再接再厲！正確答案：" + LearnJP.formatRuby(correctStr)) +
+        "</span>" +
+        (q.audioText ? audioButtonHtml(q.audioText, "聽完整句子") : "") +
+        "</div>" +
+        '<div class="feedback-explain"><strong>文法解析：</strong>' +
+        LearnJP.escapeHtml(q.explanation) +
+        "</div>" +
+        '<div style="display:flex;justify-content:flex-end;margin-top:4px">' +
+        '<button type="button" class="btn btn-primary" data-action="next-question">' +
+        (qz.index + 1 >= total ? "查看結算成績 →" : "下一題 →") +
+        "</button>" +
+        "</div>" +
+        "</div>";
+    }
+
+    body.innerHTML =
+      '<div class="modal-top">' +
+      '<div class="quiz-progress-wrap">' +
+      '<strong id="quiz-modal-title" style="white-space:nowrap">' +
+      LearnJP.escapeHtml(qz.title) +
+      "</strong>" +
+      '<div class="progress-track"><div class="progress-fill" style="width:' +
+      progressPct +
+      '%"></div></div>' +
+      '<span style="font-size:0.84rem;font-weight:800;white-space:nowrap">' +
+      (qz.index + 1) +
+      "/" +
+      total +
+      "</span>" +
+      "</div>" +
+      (qz.combo >= 2 ? '<span class="combo-pill">🔥 連對 x' + qz.combo + "</span>" : "") +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="close-quiz">✕ 離開</button>' +
+      "</div>" +
+      '<p class="quiz-question-prompt">' +
+      LearnJP.escapeHtml(q.prompt) +
+      "</p>" +
+      questionBodyHtml +
+      feedbackHtml;
+  }
+
+  function evaluateQuizAnswer(isRight) {
+    const qz = ui.quiz;
+    if (!qz || qz.answered) return;
+    const q = qz.questions[qz.index];
+    qz.answered = true;
+    qz.isCorrect = isRight;
+
+    if (isRight) {
+      qz.score += 1;
+      qz.combo += 1;
+      qz.maxCombo = Math.max(qz.maxCombo, qz.combo);
+      const gain = 10 + (qz.combo >= 2 ? 3 : 0);
+      qz.earnedXp += gain;
+      LearnJP.Audio.playSfx("correct");
+      const newlyClaimed = LearnJP.Storage.incrementDailyMetric("correctAnswers", 1);
+      onQuestsClaimed(newlyClaimed);
+      if (qz.mode === "mistakes") {
+        LearnJP.Storage.resolveMistake(q.id);
+      }
+    } else {
+      qz.combo = 0;
+      LearnJP.Audio.playSfx("wrong");
+      if (qz.mode !== "kana") {
+        LearnJP.Storage.addMistake(q, qz.level, qz.title);
+      }
+    }
+    renderQuizModal();
+    updateHeader();
+  }
+
+  function finishQuizSession() {
+    const qz = ui.quiz;
+    if (!qz || qz.finished) return;
+    qz.finished = true;
+    const total = qz.questions.length;
+    const bonusXp = qz.xpReward;
+    qz.earnedXp += bonusXp;
+
+    let claimed = [];
+    if (qz.mode === "unit" && qz.unitId) {
+      claimed = LearnJP.Storage.recordUnitCompletion(qz.unitId, qz.score, total, qz.earnedXp);
+    } else if (qz.mode === "daily") {
+      claimed = LearnJP.Storage.recordDailyCompletion(qz.dateStr, qz.level, qz.score, total, qz.earnedXp);
+    } else {
+      LearnJP.Storage.awardXp(qz.earnedXp);
+    }
+    LearnJP.Audio.playSfx("complete");
+    onQuestsClaimed(claimed);
+    renderQuizModal();
+    renderCurrentView();
+  }
+
+  function buildKanaQuizQuestions() {
+    const pool = LearnJP.KanaData.seion.filter(Boolean);
+    const shuffled = pool.slice().sort(function () { return Math.random() - 0.5; });
+    const picks = shuffled.slice(0, 5);
+    return picks.map(function (target, i) {
+      const distractors = pool
+        .filter(function (k) { return k.hira !== target.hira; })
+        .sort(function () { return Math.random() - 0.5; })
+        .slice(0, 3);
+      const opts = [target].concat(distractors).sort(function () { return Math.random() - 0.5; });
+      const ansIdx = opts.indexOf(target);
+      return {
+        id: "kana-q-" + i + "-" + target.romaji,
+        type: "choice",
+        prompt: "選出這個假名正確的羅馬拼音（平假名「" + target.hira + "」/ 片假名「" + target.kata + "」）：",
+        jpSentence: target.hira + " / " + target.kata,
+        audioText: target.hira,
+        options: opts.map(function (o) { return o.romaji; }),
+        answer: ansIdx,
+        explanation: "「" + target.hira + " / " + target.kata + "」讀作「" + target.romaji + "」。" + (target.tip || "")
+      };
+    });
+  }
+
+  // ==================== Global Event Delegation ====================
+  function bindEvents() {
+    document.addEventListener("click", function (e) {
+      const speakBtn = e.target.closest("[data-speak]");
+      if (speakBtn) {
+        e.stopPropagation();
+        LearnJP.Audio.speak(speakBtn.getAttribute("data-speak"));
+        updateHeader();
+        return;
+      }
+
+      const levelBtn = e.target.closest("[data-level].level-pill, [data-set-level]");
+      if (levelBtn) {
+        const lvl = levelBtn.getAttribute("data-level") || levelBtn.getAttribute("data-set-level");
+        LearnJP.Storage.setLevel(lvl);
+        ui.flashcardIndex = 0;
+        ui.flashcardFlipped = false;
+        renderCurrentView();
+        return;
+      }
+
+      const navBtn = e.target.closest("[data-view], [data-nav]");
+      if (navBtn) {
+        ui.view = navBtn.getAttribute("data-view") || navBtn.getAttribute("data-nav");
+        renderCurrentView();
+        return;
+      }
+
+      const closeModalBtn = e.target.closest("[data-close-modal]");
+      if (closeModalBtn) {
+        const m = byId(closeModalBtn.getAttribute("data-close-modal"));
+        if (m) m.hidden = true;
+        return;
+      }
+
+      const actionEl = e.target.closest("[data-action]");
+      if (actionEl) {
+        const act = actionEl.getAttribute("data-action");
+        if (act === "open-placement") {
+          openPlacementModal();
+          return;
+        }
+        if (act === "apply-placement") {
+          const lvl = actionEl.getAttribute("data-level");
+          LearnJP.Storage.setLevel(lvl);
+          const pm = byId("placement-modal");
+          if (pm) pm.hidden = true;
+          showToast("已將程度切換為「" + LearnJP.CourseData.levels[lvl].shortName + "」！");
+          renderCurrentView();
+          return;
+        }
+        if (act === "preview-unit") {
+          openLessonPreview(actionEl.getAttribute("data-unit"));
+          return;
+        }
+        if (act === "start-unit" || act === "start-unit-from-preview") {
+          const unitId = actionEl.getAttribute("data-unit");
+          const pm = byId("lesson-preview-modal");
+          if (pm) pm.hidden = true;
+          const unit = LearnJP.CourseData.units.find(function (u) { return u.id === unitId; });
+          if (unit) {
+            startQuiz({
+              title: unit.icon + " " + unit.title,
+              mode: "unit",
+              level: unit.level,
+              unitId: unit.id,
+              xpReward: unit.xpReward,
+              questions: unit.questions
+            });
+          }
+          return;
+        }
+        if (act === "start-daily") {
+          const lvl = actionEl.getAttribute("data-level") || LearnJP.Storage.getState().level;
+          const dStr = actionEl.getAttribute("data-date") || LearnJP.Storage.getTodayStr(0);
+          const bundle = LearnJP.ChallengeData.getDailyBundle(dStr, lvl);
+          startQuiz({
+            title: "⚡ 每日挑戰 (" + dStr + " · " + LearnJP.CourseData.levels[lvl].shortName + ")",
+            mode: "daily",
+            level: lvl,
+            dateStr: dStr,
+            xpReward: 40,
+            questions: bundle.questions
+          });
+          return;
+        }
+        if (act === "daily-offset") {
+          ui.dailyOffsetDays += Number(actionEl.getAttribute("data-delta") || 0);
+          renderCurrentView();
+          return;
+        }
+        if (act === "daily-reset") {
+          ui.dailyOffsetDays = 0;
+          renderCurrentView();
+          return;
+        }
+        if (act === "open-mistakes") {
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "mistakes";
+          renderCurrentView();
+          return;
+        }
+        if (act === "remove-mistake") {
+          LearnJP.Storage.resolveMistake(actionEl.getAttribute("data-qid"));
+          renderCurrentView();
+          return;
+        }
+        if (act === "start-mistake-quiz") {
+          const mistakes = LearnJP.Storage.getState().mistakes || [];
+          startQuiz({
+            title: "🔥 錯題複習重練",
+            mode: "mistakes",
+            level: LearnJP.Storage.getState().level,
+            xpReward: 30,
+            questions: mistakes.map(function (m) { return m.question; })
+          });
+          return;
+        }
+        if (act === "flip-card") {
+          ui.flashcardFlipped = !ui.flashcardFlipped;
+          renderCurrentView();
+          return;
+        }
+        if (act === "start-kana-quiz") {
+          startQuiz({
+            title: "⚡ 五十音快問快答",
+            mode: "kana",
+            level: "beginner",
+            xpReward: 25,
+            questions: buildKanaQuizQuestions()
+          });
+          return;
+        }
+        if (act === "start-expansion-quiz") {
+          const curLvl = LearnJP.Storage.getState().level;
+          const expQs = LearnJP.CloudSync ? LearnJP.CloudSync.getExpansionQuestions(curLvl) : [];
+          if (!expQs.length) {
+            showToast("此程度目前尚無雲端或 AI 擴充題目，請先同步或使用 AI 生成！");
+            return;
+          }
+          startQuiz({
+            title: "☁️ 雲端與 AI 精選練習 (" + LearnJP.CourseData.levels[curLvl].shortName + ")",
+            mode: "expansion",
+            level: curLvl,
+            xpReward: 40,
+            questions: expQs.slice(0, 5)
+          });
+          return;
+        }
+        if (act === "sync-cloud-now" && LearnJP.CloudSync) {
+          ui.syncing = true;
+          renderCurrentView();
+          LearnJP.CloudSync.syncNow({ silent: false }).then(function (res) {
+            ui.syncing = false;
+            if (res && res.ok) {
+              showToast("☁️ 雲端同步完成！（新增 " + (res.totalAdded || 0) + " 筆內容）");
+            } else if (res && res.reason === "local-file") {
+              showToast("💻 目前為本機檔案開啟模式；發布至 GitHub Pages 後可自動同步官方雲端題庫！");
+            } else {
+              showToast("⚠️ 同步失敗：" + ((res && res.error) || "請檢查網路連線"));
+            }
+            renderCurrentView();
+          });
+          return;
+        }
+        if (act === "save-custom-url" && LearnJP.CloudSync) {
+          const input = byId("custom-source-url");
+          const saved = LearnJP.CloudSync.setCustomUrl(input ? input.value : "");
+          if (!saved.ok) {
+            showToast("⚠️ " + saved.error);
+            return;
+          }
+          if (!saved.url) {
+            showToast("已清除自訂題庫網址。");
+            renderCurrentView();
+            return;
+          }
+          ui.syncing = true;
+          renderCurrentView();
+          LearnJP.CloudSync.syncNow({ silent: false }).then(function (res) {
+            ui.syncing = false;
+            if (res && res.ok) showToast("✅ 已載入自訂遠端題庫！");
+            else showToast("⚠️ 無法讀取自訂網址：" + ((res && res.error) || "請確認該網址已公開且支援 CORS"));
+            renderCurrentView();
+          });
+          return;
+        }
+        if (act === "download-csv-template" && LearnJP.CloudSync) {
+          const csv = LearnJP.CloudSync.getCsvTemplate();
+          const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "nihongo-dojo-template.csv";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast("📥 已下載試算表 CSV 範本！");
+          return;
+        }
+        if (act === "save-gemini-key" && LearnJP.AiGenerator) {
+          const inp = byId("gemini-key-input");
+          const val = inp ? inp.value.trim() : "";
+          if (!val) {
+            showToast("請先輸入 Gemini API Key。");
+            return;
+          }
+          LearnJP.AiGenerator.setApiKey(val);
+          showToast("🔑 已安全儲存 Gemini API Key 於本機瀏覽器！");
+          renderCurrentView();
+          return;
+        }
+        if (act === "clear-gemini-key" && LearnJP.AiGenerator) {
+          LearnJP.AiGenerator.clearApiKey();
+          showToast("已清除本機 Gemini API Key。");
+          renderCurrentView();
+          return;
+        }
+        if (act === "clear-ai-bank" && LearnJP.AiGenerator) {
+          LearnJP.AiGenerator.clearAiBank();
+          showToast("已清空本機 AI 生成題庫。");
+          renderCurrentView();
+          return;
+        }
+        if (act === "ai-generate-quiz" && LearnJP.AiGenerator) {
+          if (ui.aiLoading) return;
+          const topicInp = byId("ai-topic-input");
+          if (topicInp) ui.aiTopic = topicInp.value.trim() || ui.aiTopic;
+          const curLvl = LearnJP.Storage.getState().level;
+          ui.aiLoading = true;
+          renderCurrentView();
+          LearnJP.AiGenerator.generateQuestions({ level: curLvl, topic: ui.aiTopic, count: 5 })
+            .then(function (qs) {
+              ui.aiLoading = false;
+              renderCurrentView();
+              showToast("✨ AI 已生成 " + qs.length + " 題「" + ui.aiTopic + "」！");
+              startQuiz({
+                title: "✨ AI 主題挑戰：" + ui.aiTopic,
+                mode: "ai",
+                level: curLvl,
+                xpReward: 45,
+                questions: qs
+              });
+            })
+            .catch(function (err) {
+              ui.aiLoading = false;
+              renderCurrentView();
+              showToast("❌ AI 出題失敗：" + (err && err.message ? err.message : "請檢查 API Key 與網路"));
+            });
+          return;
+        }
+        if (act === "ai-generate-cards" && LearnJP.AiGenerator) {
+          if (ui.aiLoading) return;
+          const topicInp = byId("ai-topic-input");
+          if (topicInp) ui.aiTopic = topicInp.value.trim() || ui.aiTopic;
+          const curLvl = LearnJP.Storage.getState().level;
+          ui.aiLoading = true;
+          renderCurrentView();
+          LearnJP.AiGenerator.generateFlashcards({ level: curLvl, topic: ui.aiTopic, count: 6 })
+            .then(function (cards) {
+              ui.aiLoading = false;
+              showToast("🗂️ AI 已新增 " + cards.length + " 張「" + ui.aiTopic + "」單字閃卡！");
+              ui.view = "flashcards";
+              ui.flashcardSubtab = "cards";
+              ui.flashcardFilter = "all";
+              ui.flashcardIndex = 0;
+              ui.flashcardFlipped = false;
+              renderCurrentView();
+            })
+            .catch(function (err) {
+              ui.aiLoading = false;
+              renderCurrentView();
+              showToast("❌ AI 生成閃卡失敗：" + (err && err.message ? err.message : "請檢查 API Key 與網路"));
+            });
+          return;
+        }
+        if (act === "generate-sync-code") {
+          const code = LearnJP.Storage.encodeSyncCode();
+          ui.lastSyncCode = code;
+          renderCurrentView();
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(code).then(function () {
+              showToast("📋 已產生並複製進度同步碼！");
+            }).catch(function () {
+              showToast("📋 已產生同步碼，請從下方欄位手動複製。");
+            });
+          } else {
+            showToast("📋 已產生同步碼，請從下方欄位複製。");
+          }
+          return;
+        }
+        if (act === "import-sync-code") {
+          const box = byId("sync-code-box");
+          const res = LearnJP.Storage.decodeAndImportSyncCode(box ? box.value : "");
+          if (!res.ok) {
+            showToast("❌ " + res.error);
+            return;
+          }
+          ui.lastSyncCode = "";
+          showToast("✅ 已成功還原跨裝置學習進度！");
+          renderCurrentView();
+          return;
+        }
+        if (act === "export-backup-json") {
+          const json = LearnJP.Storage.exportSnapshot();
+          const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "nihongo-dojo-backup-" + LearnJP.Storage.getTodayStr(0) + ".json";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast("📤 已下載學習進度備份檔！");
+          return;
+        }
+        if (act === "close-quiz") {
+          const qm = byId("quiz-modal");
+          if (qm) qm.hidden = true;
+          ui.quiz = null;
+          renderCurrentView();
+          return;
+        }
+        if (act === "toggle-listen-hint" && ui.quiz) {
+          ui.quiz.showListeningHint = !ui.quiz.showListeningHint;
+          renderQuizModal();
+          return;
+        }
+        if (act === "clear-builder" && ui.quiz && !ui.quiz.answered) {
+          ui.quiz.placedIndices = [];
+          renderQuizModal();
+          return;
+        }
+        if (act === "submit-builder" && ui.quiz && !ui.quiz.answered) {
+          const q = ui.quiz.questions[ui.quiz.index];
+          const built = ui.quiz.placedIndices.map(function (idx) { return q.tiles[idx]; });
+          const isRight =
+            built.length === q.answerTiles.length &&
+            built.every(function (val, i) { return val === q.answerTiles[i]; });
+          evaluateQuizAnswer(isRight);
+          return;
+        }
+        if (act === "next-question" && ui.quiz) {
+          if (ui.quiz.index + 1 >= ui.quiz.questions.length) {
+            finishQuizSession();
+          } else {
+            ui.quiz.index += 1;
+            ui.quiz.answered = false;
+            ui.quiz.isCorrect = false;
+            ui.quiz.selectedOption = null;
+            ui.quiz.placedIndices = [];
+            ui.quiz.showListeningHint = false;
+            renderQuizModal();
+          }
+          return;
+        }
+      }
+
+      // Placement option click
+      const placeOpt = e.target.closest("[data-place-opt]");
+      if (placeOpt && ui.placement) {
+        const chosen = Number(placeOpt.getAttribute("data-place-opt"));
+        const q = LearnJP.CourseData.placementQuestions[ui.placement.index];
+        ui.placement.answers.push(chosen === q.answer);
+        ui.placement.index += 1;
+        renderPlacementModal();
+        return;
+      }
+
+      // Quiz choice / listening option click
+      const quizOpt = e.target.closest("[data-quiz-opt]");
+      if (quizOpt && ui.quiz && !ui.quiz.answered) {
+        const chosen = Number(quizOpt.getAttribute("data-quiz-opt"));
+        const q = ui.quiz.questions[ui.quiz.index];
+        ui.quiz.selectedOption = chosen;
+        evaluateQuizAnswer(chosen === q.answer);
+        return;
+      }
+
+      // Builder pick / remove
+      const pickTile = e.target.closest("[data-pick-tile]");
+      if (pickTile && ui.quiz && !ui.quiz.answered) {
+        const idx = Number(pickTile.getAttribute("data-pick-tile"));
+        if (ui.quiz.placedIndices.indexOf(idx) === -1) {
+          ui.quiz.placedIndices.push(idx);
+          renderQuizModal();
+        }
+        return;
+      }
+      const removeTile = e.target.closest("[data-remove-tile]");
+      if (removeTile && ui.quiz && !ui.quiz.answered) {
+        const pos = Number(removeTile.getAttribute("data-remove-tile"));
+        ui.quiz.placedIndices.splice(pos, 1);
+        renderQuizModal();
+        return;
+      }
+
+      // Flashcard subtabs / filters / navigation / SRS rating / click-to-flip
+      const fcSubtab = e.target.closest("[data-fc-subtab]");
+      if (fcSubtab) {
+        ui.flashcardSubtab = fcSubtab.getAttribute("data-fc-subtab");
+        renderCurrentView();
+        return;
+      }
+      const fcFilter = e.target.closest("[data-fc-filter]");
+      if (fcFilter) {
+        ui.flashcardFilter = fcFilter.getAttribute("data-fc-filter");
+        ui.flashcardIndex = 0;
+        ui.flashcardFlipped = false;
+        renderCurrentView();
+        return;
+      }
+      const fcNav = e.target.closest("[data-fc-nav]");
+      if (fcNav) {
+        const cards = getFilteredFlashcards();
+        if (cards.length) {
+          const delta = Number(fcNav.getAttribute("data-fc-nav"));
+          ui.flashcardIndex = (ui.flashcardIndex + delta + cards.length) % cards.length;
+          ui.flashcardFlipped = false;
+          renderCurrentView();
+        }
+        return;
+      }
+      const rateBtn = e.target.closest("[data-rate-card]");
+      if (rateBtn) {
+        const cardId = rateBtn.getAttribute("data-card-id");
+        const rating = rateBtn.getAttribute("data-rate-card");
+        const claimed = LearnJP.Storage.setCardMastery(cardId, rating);
+        onQuestsClaimed(claimed);
+        const cards = getFilteredFlashcards();
+        if (cards.length) {
+          ui.flashcardIndex = (ui.flashcardIndex + 1) % cards.length;
+          ui.flashcardFlipped = false;
+        }
+        renderCurrentView();
+        return;
+      }
+      if (e.target.closest("#flashcard-scene")) {
+        ui.flashcardFlipped = !ui.flashcardFlipped;
+        const inner = document.querySelector("#flashcard-scene .flashcard-inner");
+        if (inner) inner.classList.toggle("is-flipped", ui.flashcardFlipped);
+        return;
+      }
+
+      const aiTopicChip = e.target.closest("[data-ai-topic]");
+      if (aiTopicChip) {
+        ui.aiTopic = aiTopicChip.getAttribute("data-ai-topic");
+        renderCurrentView();
+        return;
+      }
+
+      // Kana interactions
+      const kanaTab = e.target.closest("[data-kana-tab]");
+      if (kanaTab) {
+        ui.kanaCategory = kanaTab.getAttribute("data-kana-tab");
+        const firstValid = (LearnJP.KanaData[ui.kanaCategory] || []).find(Boolean);
+        if (firstValid) ui.selectedKana = firstValid;
+        renderCurrentView();
+        return;
+      }
+      const kanaScript = e.target.closest("[data-kana-script]");
+      if (kanaScript) {
+        ui.kanaScript = kanaScript.getAttribute("data-kana-script");
+        renderCurrentView();
+        return;
+      }
+      const kanaCell = e.target.closest("[data-kana-idx]");
+      if (kanaCell) {
+        const cat = kanaCell.getAttribute("data-kana-cat");
+        const idx = Number(kanaCell.getAttribute("data-kana-idx"));
+        const item = LearnJP.KanaData[cat] && LearnJP.KanaData[cat][idx];
+        if (item) {
+          ui.selectedKana = item;
+          LearnJP.Audio.speak(item.hira);
+          renderCurrentView();
+        }
+        return;
+      }
+    });
+
+    document.addEventListener("input", function (e) {
+      if (e.target && e.target.id === "ai-topic-input") {
+        ui.aiTopic = e.target.value;
+      }
+    });
+
+    document.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "import-backup-file" && e.target.files && e.target.files[0]) {
+        const file = e.target.files[0];
+        const reader = new FileReader();
+        reader.onload = function () {
+          try {
+            const text = String(reader.result || "");
+            const parsed = JSON.parse(text);
+            if (!parsed || typeof parsed !== "object") throw new Error("invalid");
+            LearnJP.Storage.importSnapshot(text);
+            showToast("📥 已匯入學習進度備份！");
+            renderCurrentView();
+          } catch (err) {
+            showToast("❌ 備份檔案格式不正確。");
+          }
+        };
+        reader.readAsText(file);
+      }
+    });
+
+    // Header toggles
+    const btnOpenPlacement = byId("btn-open-placement");
+    if (btnOpenPlacement) {
+      btnOpenPlacement.addEventListener("click", openPlacementModal);
+    }
+    const btnFur = byId("btn-toggle-furigana");
+    if (btnFur) {
+      btnFur.addEventListener("click", function () {
+        const cur = LearnJP.Storage.getState().prefs.showFurigana;
+        LearnJP.Storage.setPref("showFurigana", !cur);
+        updateHeader();
+      });
+    }
+    const btnSlow = byId("btn-toggle-slow");
+    if (btnSlow) {
+      btnSlow.addEventListener("click", function () {
+        const cur = LearnJP.Storage.getState().prefs.slowAudio;
+        LearnJP.Storage.setPref("slowAudio", !cur);
+        updateHeader();
+        showToast(!cur ? "🐢 已開啟慢速語音 (0.72x)" : "🔊 已恢復正常語速 (1.0x)");
+      });
+    }
+    const btnTheme = byId("btn-toggle-theme");
+    if (btnTheme) {
+      btnTheme.addEventListener("click", function () {
+        const cur = LearnJP.Storage.getState().prefs.theme;
+        LearnJP.Storage.setPref("theme", cur === "dark" ? "light" : "dark");
+        updateHeader();
+      });
+    }
+  }
+
+  function init() {
+    if (LearnJP.CloudSync && typeof LearnJP.CloudSync.init === "function") {
+      LearnJP.CloudSync.init();
+    }
+    if (LearnJP.AiGenerator && typeof LearnJP.AiGenerator.init === "function") {
+      LearnJP.AiGenerator.init();
+    }
+    bindEvents();
+    renderCurrentView();
+
+    if (
+      "serviceWorker" in navigator &&
+      (window.location.protocol === "https:" || window.location.protocol === "http:") &&
+      window.location.search.indexOf("selftest=1") === -1
+    ) {
+      navigator.serviceWorker.register("./sw.js").catch(function () {});
+    }
+
+    document.body.setAttribute("data-app-ready", "true");
+    if (window.location.search.indexOf("selftest=1") !== -1 && typeof LearnJP.runSelfTest === "function") {
+      LearnJP.runSelfTest();
+    }
+  }
+
+  return {
+    init: init,
+    renderCurrentView: renderCurrentView,
+    onQuestsClaimed: onQuestsClaimed,
+    onCloudUpdated: onCloudUpdated,
+    getUiState: function () { return ui; }
+  };
+})();
+
+// ==================== Built-in Automated Verification (?selftest=1) ====================
+LearnJP.runSelfTest = function () {
+  const assert = function (cond, msg) {
+    if (!cond) throw new Error(msg);
+  };
+  const validateQuestion = function (q, ctx) {
+    assert(q && q.id && q.prompt && q.explanation, ctx + " missing base fields");
+    if (q.type === "choice" || q.type === "listening") {
+      assert(Array.isArray(q.options) && q.options.length === 4, ctx + " must have 4 options");
+      assert(Number.isInteger(q.answer) && q.answer >= 0 && q.answer < 4, ctx + " invalid answer index");
+    } else if (q.type === "builder") {
+      assert(Array.isArray(q.tiles) && Array.isArray(q.answerTiles) && q.answerTiles.length > 0, ctx + " invalid builder tiles");
+      const counts = {};
+      q.tiles.forEach(function (t) { counts[t] = (counts[t] || 0) + 1; });
+      q.answerTiles.forEach(function (t) {
+        assert(counts[t] && counts[t] > 0, ctx + " answerTile missing from bank: " + t);
+        counts[t] -= 1;
+      });
+    } else {
+      throw new Error(ctx + " unknown question type: " + q.type);
+    }
+  };
+
+  const snapshot = LearnJP.Storage.exportSnapshot();
+  let statusText = "ALL_SELFTESTS_PASSED";
+  let passed = true;
+
+  try {
+    LearnJP.Storage.resetAll();
+
+    // 1. Validate KanaData counts
+    const seionCount = LearnJP.KanaData.seion.filter(Boolean).length;
+    assert(seionCount === 46, "Expected 46 seion, got " + seionCount);
+    assert(LearnJP.KanaData.dakuon.length === 25, "Expected 25 dakuon");
+    assert(LearnJP.KanaData.youon.length === 33, "Expected 33 youon");
+
+    // 2. Validate CourseData
+    const levels = ["beginner", "intermediate", "advanced"];
+    levels.forEach(function (lvl) {
+      assert(LearnJP.CourseData.levels[lvl], "Missing level meta " + lvl);
+      const units = LearnJP.CourseData.units.filter(function (u) { return u.level === lvl; });
+      assert(units.length === 3, "Expected 3 units for " + lvl);
+      units.forEach(function (u) {
+        assert(u.questions.length === 5, "Expected 5 questions in unit " + u.id);
+        u.questions.forEach(function (q, qi) { validateQuestion(q, u.id + "[" + qi + "]"); });
+      });
+      const cards = LearnJP.CourseData.flashcards.filter(function (c) { return c.level === lvl; });
+      assert(cards.length === 12, "Expected 12 flashcards for " + lvl);
+    });
+
+    // 3. Validate Daily Challenge date rotation across 3 consecutive days
+    levels.forEach(function (lvl) {
+      const b1 = LearnJP.ChallengeData.getDailyBundle("2026-12-09", lvl);
+      const b2 = LearnJP.ChallengeData.getDailyBundle("2026-12-10", lvl);
+      const b3 = LearnJP.ChallengeData.getDailyBundle("2026-12-11", lvl);
+      [b1, b2, b3].forEach(function (b) {
+        assert(b.questions.length === 5, "Expected 5 daily questions");
+        assert(b.quests.length === 3, "Expected 3 daily quests");
+        assert(b.expression && b.expression.jp, "Missing daily expression");
+        b.questions.forEach(function (q, qi) { validateQuestion(q, b.dateStr + "-" + lvl + "[" + qi + "]"); });
+      });
+      assert(b1.expression.jp !== b2.expression.jp, "Expressions must rotate on consecutive days");
+      const ids1 = b1.questions.map(function (q) { return q.id; }).join(",");
+      const ids2 = b2.questions.map(function (q) { return q.id; }).join(",");
+      assert(ids1 !== ids2, "Daily question sets must differ between consecutive days for " + lvl);
+    });
+
+    // 4. Programmatic UI checks: switch levels, navigate 5 views, toggle furigana & theme, answer a quiz question
+    ["intermediate", "advanced", "beginner"].forEach(function (lvl) {
+      const pill = document.querySelector('#level-switcher .level-pill[data-level="' + lvl + '"]');
+      assert(pill, "Missing level pill " + lvl);
+      pill.click();
+      assert(LearnJP.Storage.getState().level === lvl, "Level did not switch to " + lvl);
+    });
+
+    ["courses", "daily", "flashcards", "kana", "cloud", "dashboard"].forEach(function (v) {
+      const nav = document.querySelector('#main-nav .nav-item[data-view="' + v + '"]');
+      assert(nav, "Missing nav item " + v);
+      nav.click();
+      assert(document.getElementById("view-container").innerHTML.trim().length > 100, "Empty view " + v);
+    });
+
+    // 5. CloudSync CSV template parsing & builder tile auto-repair
+    assert(LearnJP.CloudSync, "Missing LearnJP.CloudSync");
+    const csvPack = LearnJP.CloudSync.parseCsvToPack(LearnJP.CloudSync.getCsvTemplate());
+    assert(csvPack.questions.beginner.length === 1, "CSV beginner row parse failed");
+    assert(csvPack.questions.intermediate.length === 1, "CSV intermediate builder row parse failed");
+    assert(csvPack.questions.advanced.length === 1, "CSV advanced listening row parse failed");
+    validateQuestion(csvPack.questions.intermediate[0], "csv-builder");
+
+    const repaired = LearnJP.CloudSync.normalizeQuestion(
+      {
+        id: "repair-1",
+        type: "builder",
+        prompt: "Test repair",
+        tiles: ["A"],
+        answerTiles: ["A", "B", "B"],
+        explanation: "Auto-repaired"
+      },
+      "beginner"
+    );
+    assert(repaired && repaired.tiles.length === 3, "Builder auto-repair failed");
+    validateQuestion(repaired, "repair-1");
+
+    // 6. API key isolation & UTF-8 Sync Code roundtrip
+    const hadKeyBefore = LearnJP.AiGenerator.hasApiKey();
+    LearnJP.AiGenerator.setApiKey("TEST_DUMMY_KEY_1234");
+    LearnJP.Storage.awardXp(120);
+    LearnJP.Storage.setLevel("intermediate");
+    LearnJP.Storage.addMistake(csvPack.questions.beginner[0], "beginner", "雲端測試");
+    const rawSnap = LearnJP.Storage.exportSnapshot();
+    const syncCode = LearnJP.Storage.encodeSyncCode();
+    assert(rawSnap.indexOf("TEST_DUMMY_KEY_1234") === -1, "API key leaked into Storage snapshot!");
+    assert(syncCode.indexOf("TEST_DUMMY_KEY_1234") === -1, "API key leaked into Sync Code!");
+    assert(syncCode.indexOf("LJ1:") === 0, "Invalid Sync Code prefix");
+    LearnJP.Storage.resetAll();
+    const decRes = LearnJP.Storage.decodeAndImportSyncCode(syncCode);
+    assert(decRes.ok === true, "Sync Code decode failed");
+    assert(LearnJP.Storage.getState().xp === 120, "Sync Code XP mismatch");
+    assert(LearnJP.Storage.getState().level === "intermediate", "Sync Code level mismatch");
+    assert(LearnJP.Storage.getState().mistakes.length === 1, "Sync Code UTF-8 mistake mismatch");
+    if (!hadKeyBefore) LearnJP.AiGenerator.clearApiKey();
+
+    document.getElementById("btn-toggle-furigana").click();
+    assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");
+    document.getElementById("btn-toggle-furigana").click();
+
+    document.getElementById("btn-toggle-theme").click();
+    assert(document.documentElement.getAttribute("data-theme") === "dark", "Theme toggle failed");
+
+    // Start daily quiz and answer first question
+    const startDailyBtn = document.querySelector('[data-action="start-daily"]');
+    assert(startDailyBtn, "Missing start-daily button on dashboard");
+    startDailyBtn.click();
+    const quizModal = document.getElementById("quiz-modal");
+    assert(quizModal && !quizModal.hidden, "Quiz modal failed to open");
+    const firstChoice = quizModal.querySelector("[data-quiz-opt]");
+    if (firstChoice) {
+      firstChoice.click();
+      assert(quizModal.querySelector(".quiz-feedback") !== null, "Feedback panel did not appear");
+    }
+    const closeQuizBtn = quizModal.querySelector('[data-action="close-quiz"]');
+    if (closeQuizBtn) closeQuizBtn.click();
+  } catch (err) {
+    passed = false;
+    statusText = "FAILED: " + (err && err.message ? err.message : String(err));
+  } finally {
+    LearnJP.Storage.importSnapshot(snapshot);
+    LearnJP.App.renderCurrentView();
+  }
+
+  const badge = document.createElement("div");
+  badge.id = "selftest-status";
+  badge.setAttribute("data-selftest", passed ? "PASSED" : "FAILED");
+  badge.style.display = "none";
+  badge.textContent = statusText;
+  document.body.appendChild(badge);
+};
+
+document.addEventListener("DOMContentLoaded", function () {
+  LearnJP.App.init();
+});
