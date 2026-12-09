@@ -1516,6 +1516,36 @@ ruby rt {
   pointer-events: none;
 }
 
+.ai-diag-box {
+  margin: 12px 0;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.55;
+  word-break: break-word;
+  user-select: text;
+}
+
+.ai-diag-box.ok {
+  background: var(--success-soft);
+  border-color: rgba(43, 147, 72, 0.4);
+  color: var(--success);
+}
+
+.ai-diag-box.error {
+  background: var(--danger-soft);
+  border-color: rgba(214, 57, 57, 0.4);
+  color: var(--danger);
+}
+
+.ai-diag-box.info {
+  background: var(--primary-soft);
+  border-color: rgba(59, 91, 219, 0.35);
+  color: var(--primary);
+}
+
 /* =========================================================
    Responsive Breakpoints
    ========================================================= */

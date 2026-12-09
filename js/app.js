@@ -13,6 +13,7 @@ LearnJP.App = (function () {
     dailyOffsetDays: 0,
     aiTopic: "旅行點餐與交通",
     aiLoading: false,
+    aiDiag: null,
     syncing: false,
     lastSyncCode: "",
     countdownTimer: null,
@@ -22,6 +23,15 @@ LearnJP.App = (function () {
 
   function byId(id) {
     return document.getElementById(id);
+  }
+
+  function capturePendingKeyInput() {
+    if (!LearnJP.AiGenerator) return false;
+    const inp = byId("gemini-key-input");
+    if (inp && inp.value && inp.value.trim().length > 0) {
+      return LearnJP.AiGenerator.setApiKey(inp.value);
+    }
+    return false;
   }
 
   function levelBadgeHtml(level) {
@@ -1187,13 +1197,25 @@ LearnJP.App = (function () {
         ? ' · <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:0.76rem" data-action="clear-ai-bank">清空 AI 題庫</button>'
         : "") +
       "</div>" +
+      (ui.aiDiag
+        ? '<div class="ai-diag-box ' +
+          LearnJP.escapeHtml(ui.aiDiag.type || "info") +
+          '" id="ai-diag-box">' +
+          LearnJP.escapeHtml(ui.aiDiag.text) +
+          "</div>"
+        : "") +
       '<div style="border-top:1px solid var(--border);padding-top:12px">' +
-      '<label for="gemini-key-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:5px">Gemini API Key（僅存於本機瀏覽器，絕不會隨進度備份外傳）</label>' +
+      '<label for="gemini-key-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:5px">API Key（支援 Google AI Studio <code>AIzaSy...</code> 金鑰；僅存本機瀏覽器）</label>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<input id="gemini-key-input" type="password" class="input-field" style="flex:1;min-width:180px" placeholder="' +
       (hasKey ? "已儲存 (" + LearnJP.escapeHtml(maskedKey) + ")，可輸入新金鑰覆蓋" : "貼上 AIzaSy... 開頭的 Gemini API Key") +
       '">' +
-      '<button type="button" class="btn btn-sm btn-primary" data-action="save-gemini-key">儲存金鑰</button>' +
+      '<button type="button" class="btn btn-sm btn-primary ' +
+      (ui.aiLoading ? "is-loading" : "") +
+      '" data-action="test-gemini-key">' +
+      (hasKey ? "🩺 儲存 / 測試連線" : "🔑 儲存並測試連線") +
+      "</button>" +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="save-gemini-key">僅儲存</button>' +
       (hasKey ? '<button type="button" class="btn btn-sm btn-ghost" data-action="clear-gemini-key">清除</button>' : "") +
       "</div>" +
       "</div>" +
@@ -1962,19 +1984,50 @@ LearnJP.App = (function () {
           return;
         }
         if (act === "save-gemini-key" && LearnJP.AiGenerator) {
-          const inp = byId("gemini-key-input");
-          const val = inp ? inp.value.trim() : "";
-          if (!val) {
+          if (!capturePendingKeyInput()) {
+            ui.aiDiag = { type: "error", text: "⚠️ 請先在輸入框貼上 Gemini API Key。" };
             showToast("請先輸入 Gemini API Key。");
+            renderCurrentView();
             return;
           }
-          LearnJP.AiGenerator.setApiKey(val);
+          ui.aiDiag = { type: "ok", text: "🔑 已安全儲存 API Key（" + LearnJP.AiGenerator.getMaskedKey() + "），建議按「測試連線」確認模型可用。" };
           showToast("🔑 已安全儲存 Gemini API Key 於本機瀏覽器！");
           renderCurrentView();
           return;
         }
+        if (act === "test-gemini-key" && LearnJP.AiGenerator) {
+          if (ui.aiLoading) return;
+          capturePendingKeyInput();
+          if (!LearnJP.AiGenerator.hasApiKey()) {
+            ui.aiDiag = { type: "error", text: "⚠️ 請先在輸入框貼上 Gemini API Key，再按測試連線。" };
+            renderCurrentView();
+            return;
+          }
+          ui.aiLoading = true;
+          ui.aiDiag = { type: "info", text: "⏳ 正在測試 API Key 與自動偵測可用模型⋯⋯" };
+          renderCurrentView();
+          LearnJP.AiGenerator.testConnection().then(function (res) {
+            ui.aiLoading = false;
+            if (res && res.ok) {
+              ui.aiDiag = {
+                type: "ok",
+                text: "✅ 金鑰驗證成功！已連線模型：" + (res.model || "Gemini Flash") + "（現在可直接點擊上方按鈕生成題目）"
+              };
+              showToast("✅ AI 金鑰連線成功！");
+            } else {
+              ui.aiDiag = {
+                type: "error",
+                text: "❌ 連線失敗：" + ((res && res.error) || "請檢查金鑰與網路狀態")
+              };
+              showToast("❌ AI 連線失敗，請查看下方診斷說明。");
+            }
+            renderCurrentView();
+          });
+          return;
+        }
         if (act === "clear-gemini-key" && LearnJP.AiGenerator) {
           LearnJP.AiGenerator.clearApiKey();
+          ui.aiDiag = null;
           showToast("已清除本機 Gemini API Key。");
           renderCurrentView();
           return;
@@ -1987,14 +2040,18 @@ LearnJP.App = (function () {
         }
         if (act === "ai-generate-quiz" && LearnJP.AiGenerator) {
           if (ui.aiLoading) return;
+          capturePendingKeyInput();
           const topicInp = byId("ai-topic-input");
           if (topicInp) ui.aiTopic = topicInp.value.trim() || ui.aiTopic;
           const curLvl = LearnJP.Storage.getState().level;
           ui.aiLoading = true;
+          ui.aiDiag = { type: "info", text: "✨ 正在連線 AI 生成「" + ui.aiTopic + "」5 道題目⋯⋯" };
           renderCurrentView();
           LearnJP.AiGenerator.generateQuestions({ level: curLvl, topic: ui.aiTopic, count: 5 })
             .then(function (qs) {
               ui.aiLoading = false;
+              const usedM = LearnJP.AiGenerator.getLastUsedModel();
+              ui.aiDiag = { type: "ok", text: "✅ 已生成 " + qs.length + " 題「" + ui.aiTopic + "」（模型：" + (usedM || "Gemini") + "）" };
               renderCurrentView();
               showToast("✨ AI 已生成 " + qs.length + " 題「" + ui.aiTopic + "」！");
               startQuiz({
@@ -2007,21 +2064,26 @@ LearnJP.App = (function () {
             })
             .catch(function (err) {
               ui.aiLoading = false;
+              const errMsg = err && err.message ? err.message : "請檢查 API Key 與網路";
+              ui.aiDiag = { type: "error", text: "❌ AI 出題失敗：" + errMsg };
               renderCurrentView();
-              showToast("❌ AI 出題失敗：" + (err && err.message ? err.message : "請檢查 API Key 與網路"));
+              showToast("❌ AI 出題失敗，請查看下方錯誤原因");
             });
           return;
         }
         if (act === "ai-generate-cards" && LearnJP.AiGenerator) {
           if (ui.aiLoading) return;
+          capturePendingKeyInput();
           const topicInp = byId("ai-topic-input");
           if (topicInp) ui.aiTopic = topicInp.value.trim() || ui.aiTopic;
           const curLvl = LearnJP.Storage.getState().level;
           ui.aiLoading = true;
+          ui.aiDiag = { type: "info", text: "⏳ 正在連線 AI 生成「" + ui.aiTopic + "」6 張單字閃卡⋯⋯" };
           renderCurrentView();
           LearnJP.AiGenerator.generateFlashcards({ level: curLvl, topic: ui.aiTopic, count: 6 })
             .then(function (cards) {
               ui.aiLoading = false;
+              ui.aiDiag = null;
               showToast("🗂️ AI 已新增 " + cards.length + " 張「" + ui.aiTopic + "」單字閃卡！");
               ui.view = "flashcards";
               ui.flashcardSubtab = "cards";
@@ -2032,8 +2094,10 @@ LearnJP.App = (function () {
             })
             .catch(function (err) {
               ui.aiLoading = false;
+              const errMsg = err && err.message ? err.message : "請檢查 API Key 與網路";
+              ui.aiDiag = { type: "error", text: "❌ AI 生成閃卡失敗：" + errMsg };
               renderCurrentView();
-              showToast("❌ AI 生成閃卡失敗：" + (err && err.message ? err.message : "請檢查 API Key 與網路"));
+              showToast("❌ AI 生成閃卡失敗，請查看下方錯誤原因");
             });
           return;
         }
@@ -2249,6 +2313,12 @@ LearnJP.App = (function () {
     });
 
     document.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "gemini-key-input" && LearnJP.AiGenerator) {
+        if (e.target.value && e.target.value.trim().length > 0) {
+          LearnJP.AiGenerator.setApiKey(e.target.value);
+        }
+        return;
+      }
       if (e.target && e.target.id === "import-backup-file" && e.target.files && e.target.files[0]) {
         const file = e.target.files[0];
         const reader = new FileReader();
@@ -2315,7 +2385,12 @@ LearnJP.App = (function () {
       (window.location.protocol === "https:" || window.location.protocol === "http:") &&
       window.location.search.indexOf("selftest=1") === -1
     ) {
-      navigator.serviceWorker.register("./sw.js").catch(function () {});
+      navigator.serviceWorker
+        .register("./sw.js")
+        .then(function (reg) {
+          if (reg && typeof reg.update === "function") reg.update();
+        })
+        .catch(function () {});
     }
 
     document.body.setAttribute("data-app-ready", "true");
@@ -2454,6 +2529,34 @@ LearnJP.runSelfTest = function () {
     assert(LearnJP.Storage.getState().xp === 120, "Sync Code XP mismatch");
     assert(LearnJP.Storage.getState().level === "intermediate", "Sync Code level mismatch");
     assert(LearnJP.Storage.getState().mistakes.length === 1, "Sync Code UTF-8 mistake mismatch");
+
+    // 7. Key sanitization, thinking-part extraction & unsaved key auto-capture
+    assert(
+      LearnJP.AiGenerator.sanitizeKey(' "GEMINI_API_KEY=AIzaSyDummy_9876" ') === "AIzaSyDummy_9876",
+      "sanitizeKey failed"
+    );
+    const extracted = LearnJP.AiGenerator._extractCandidateJson({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, text: "Let me think step by step about JSON..." },
+              { text: "```json\n{\"ok\":true,\"items\":[1,2]}\n```" }
+            ]
+          }
+        }
+      ]
+    });
+    assert(extracted && extracted.ok === true && extracted.items.length === 2, "Thinking-part JSON extraction failed");
+
+    document.querySelector('#main-nav .nav-item[data-view="cloud"]').click();
+    const keyInput = document.getElementById("gemini-key-input");
+    assert(keyInput, "Missing gemini-key-input in cloud view");
+    keyInput.value = "AIzaSyUnsaved_5555";
+    keyInput.dispatchEvent(new Event("change", { bubbles: true }));
+    assert(LearnJP.AiGenerator.getMaskedKey().slice(-4) === "5555", "Key change auto-save failed");
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
     if (!hadKeyBefore) LearnJP.AiGenerator.clearApiKey();
 
     document.getElementById("btn-toggle-furigana").click();

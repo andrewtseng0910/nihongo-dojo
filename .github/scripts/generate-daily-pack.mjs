@@ -55,25 +55,85 @@ function normalizeQuestion(raw, fallbackId) {
   return { id, type: 'builder', prompt, tiles, answerTiles, audioText: audioText || answerTiles.join(''), explanation };
 }
 
-async function callGemini(promptText) {
-  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(API_KEY)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: { temperature: 0.85, responseMimeType: 'application/json' }
-      })
-    });
-    if (res.status === 404) continue;
-    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${await res.text()}`);
-    const data = await res.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+function extractJsonPayload(rawText) {
+  const cleaned = String(rawText || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
     return JSON.parse(cleaned);
+  } catch (err) {
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+      return JSON.parse(cleaned.slice(first, last + 1));
+    }
+    throw err;
   }
-  throw new Error('No Gemini model responded successfully.');
+}
+
+async function discoverFlashModels() {
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(API_KEY)}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = (data?.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((n) => n && !/image|tts|audio|embed|aqa|imagen|veo|robotics|computer-use/i.test(n));
+    list.sort((a, b) => (/flash/i.test(a) ? 0 : 1) - (/flash/i.test(b) ? 0 : 1));
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+async function tryGeminiModel(model, promptText) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(API_KEY)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: promptText }] }],
+      generationConfig: { temperature: 0.85, responseMimeType: 'application/json' }
+    })
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    const fatal = res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(errText);
+    return { ok: false, fatal, msg: `Gemini HTTP ${res.status} (${model}): ${errText}` };
+  }
+  const data = await res.json();
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const nonThought = parts.filter((p) => p && !p.thought && typeof p.text === 'string' && p.text.trim());
+  const chosen = (nonThought.length ? nonThought : parts).slice(-1)[0]?.text || '';
+  if (!chosen) return { ok: false, fatal: false, msg: `Empty Gemini response from ${model}` };
+  return { ok: true, data: extractJsonPayload(chosen) };
+}
+
+async function callGemini(promptText) {
+  const staticModels = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'];
+  const tried = new Set();
+  let lastMsg = '';
+
+  for (const model of staticModels) {
+    tried.add(model);
+    const attempt = await tryGeminiModel(model, promptText);
+    if (attempt.ok) return attempt.data;
+    lastMsg = attempt.msg;
+    if (attempt.fatal) throw new Error(lastMsg);
+  }
+
+  const discovered = await discoverFlashModels();
+  let extra = 0;
+  for (const model of discovered) {
+    if (tried.has(model)) continue;
+    if (extra >= 3) break;
+    extra++;
+    const attempt = await tryGeminiModel(model, promptText);
+    if (attempt.ok) return attempt.data;
+    lastMsg = attempt.msg;
+    if (attempt.fatal) throw new Error(lastMsg);
+  }
+
+  throw new Error(lastMsg || 'No Gemini model responded successfully.');
 }
 
 async function main() {
