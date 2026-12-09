@@ -335,8 +335,9 @@ LearnJP.CloudSync = (function () {
     runtime.stats.aiFlashcards = aiFc;
   }
 
-  function mergePackIntoMemory(pack, originTag) {
+  function mergePackIntoMemory(pack, originTag, opts) {
     const tag = originTag || "cloud";
+    const appendFc = Boolean(opts && opts.appendFlashcards);
     let addedQuestions = 0;
     let addedFlashcards = 0;
     let addedExpressions = 0;
@@ -374,13 +375,25 @@ LearnJP.CloudSync = (function () {
     if (Array.isArray(pack.flashcards) && LearnJP.CourseData && Array.isArray(LearnJP.CourseData.flashcards)) {
       const fcArr = LearnJP.CourseData.flashcards;
       const existingFc = new Set(fcArr.map(function (c) { return c.id; }));
-      for (let i = pack.flashcards.length - 1; i >= 0; i--) {
-        const normFc = normalizeFlashcard(pack.flashcards[i], "beginner");
-        if (normFc && !existingFc.has(normFc.id)) {
-          normFc._origin = tag;
-          fcArr.unshift(normFc);
-          existingFc.add(normFc.id);
-          addedFlashcards++;
+      if (appendFc) {
+        for (let i = 0; i < pack.flashcards.length; i++) {
+          const normFc = normalizeFlashcard(pack.flashcards[i], "beginner");
+          if (normFc && !existingFc.has(normFc.id)) {
+            normFc._origin = tag;
+            fcArr.push(normFc);
+            existingFc.add(normFc.id);
+            addedFlashcards++;
+          }
+        }
+      } else {
+        for (let i = pack.flashcards.length - 1; i >= 0; i--) {
+          const normFc = normalizeFlashcard(pack.flashcards[i], "beginner");
+          if (normFc && !existingFc.has(normFc.id)) {
+            normFc._origin = tag;
+            fcArr.unshift(normFc);
+            existingFc.add(normFc.id);
+            addedFlashcards++;
+          }
         }
       }
     }

@@ -13,6 +13,10 @@ LearnJP.App = (function () {
     dailyOffsetDays: 0,
     aiTopic: "旅行點餐與交通",
     aiLoading: false,
+    courseAiLoading: false,
+    fcAiLoading: false,
+    quizAiLoading: false,
+    pendingAiCallback: null,
     aiDiag: null,
     syncing: false,
     lastSyncCode: "",
@@ -32,6 +36,39 @@ LearnJP.App = (function () {
       return LearnJP.AiGenerator.setApiKey(inp.value);
     }
     return false;
+  }
+
+  function ensureApiKeyOrPrompt(callback) {
+    if (LearnJP.AiGenerator && LearnJP.AiGenerator.hasApiKey()) {
+      callback();
+      return;
+    }
+    ui.pendingAiCallback = callback;
+    const modal = byId("apikey-modal");
+    const body = byId("apikey-modal-body");
+    if (!modal || !body) {
+      showToast("⚠️ 請先前往「☁️ 雲端與AI」設定 Gemini API Key。");
+      return;
+    }
+    body.innerHTML =
+      '<div class="modal-top">' +
+      '<h2 id="apikey-modal-title" style="margin:0;font-size:1.18rem">🔑 首次啟用 AI 即時出題</h2>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-close-modal="apikey-modal">✕ 取消</button>' +
+      "</div>" +
+      '<p style="margin:0;font-size:0.9rem;color:var(--text-muted)">貼上你的免費 Google AI Studio Gemini API Key（<code>AIzaSy...</code>），之後在這台裝置按任何「AI 更新題庫」按鈕即可一鍵生成，不必再切換頁面！</p>' +
+      '<div>' +
+      '<label for="modal-apikey-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:6px">Gemini API Key（僅存於本機瀏覽器）</label>' +
+      '<input id="modal-apikey-input" type="password" class="input-field" placeholder="貼上 AIzaSy... 開頭的 API Key">' +
+      '<div id="modal-apikey-err" style="color:var(--danger);font-size:0.82rem;margin-top:6px"></div>' +
+      "</div>" +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+      '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="btn btn-sm btn-ghost">🌐 免費取得 API Key</a>' +
+      '<div style="display:flex;gap:8px">' +
+      '<button type="button" class="btn btn-ghost" data-close-modal="apikey-modal">取消</button>' +
+      '<button type="button" class="btn btn-primary" data-action="confirm-modal-apikey">儲存並立即生成 ✨</button>' +
+      "</div>" +
+      "</div>";
+    modal.hidden = false;
   }
 
   function levelBadgeHtml(level) {
@@ -485,6 +522,7 @@ LearnJP.App = (function () {
         LearnJP.escapeHtml(u.level) +
         '">單元 ' +
         u.order +
+        (u._isAiUnit ? " · ✨AI" : "") +
         "</span>" +
         badge +
         "</div>" +
@@ -507,13 +545,34 @@ LearnJP.App = (function () {
         '<div class="unit-actions">' +
         '<button type="button" class="btn btn-sm btn-ghost" data-action="preview-unit" data-unit="' +
         LearnJP.escapeHtml(u.id) +
-        '">📖 文法與單字預習</button>' +
+        '">📖 預習</button>' +
         '<button type="button" class="btn btn-sm btn-primary" data-action="start-unit" data-unit="' +
         LearnJP.escapeHtml(u.id) +
-        '">▶️ 開始闖關 (5題)</button>' +
+        '">▶️ 開始闖關 (' +
+        Math.min(8, (u.questions || []).length) +
+        "題)</button>" +
+        '<button type="button" class="btn btn-sm btn-ghost ' +
+        (ui.courseAiLoading ? "is-loading" : "") +
+        '" data-action="ai-refresh-unit" data-unit="' +
+        LearnJP.escapeHtml(u.id) +
+        '" title="由 AI 為此單元生成 5 道全新題目">✨ AI 出新題</button>' +
         "</div>" +
         "</article>";
     });
+
+    const aiNewUnitCardHtml =
+      '<article class="card ai-new-unit-card">' +
+      '<div style="font-size:2rem">✨</div>' +
+      '<h3 style="margin:0;font-size:1.08rem">學完這些單元了嗎？</h3>' +
+      '<p style="margin:0;font-size:0.86rem;color:var(--text-muted);max-width:260px">一鍵請 AI 依照「' +
+      LearnJP.escapeHtml(levelMeta.shortName) +
+      '」程度設計全新的主題單元（含文法解析、單字與 5 道新題）。</p>' +
+      '<button type="button" class="btn btn-primary ' +
+      (ui.courseAiLoading ? "is-loading" : "") +
+      '" data-action="ai-generate-unit">' +
+      (ui.courseAiLoading ? "✨ AI 正在設計新單元..." : "✨ AI 生成全新單元") +
+      "</button>" +
+      "</article>";
 
     return (
       '<div class="section-header">' +
@@ -560,10 +619,18 @@ LearnJP.App = (function () {
         })
         .join("") +
       "</div>" +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm btn-primary ' +
+      (ui.courseAiLoading ? "is-loading" : "") +
+      '" data-action="ai-generate-unit">' +
+      (ui.courseAiLoading ? "⏳ AI 生成中..." : "✨ AI 生成新單元") +
+      "</button>" +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">不確定程度？測驗看看 →</button>' +
+      "</div>" +
       "</div>" +
       '<div class="units-grid">' +
       cardsHtml +
+      aiNewUnitCardHtml +
       "</div>"
     );
   }
@@ -828,10 +895,19 @@ LearnJP.App = (function () {
         '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "all" ? "active" : "") + '" data-fc-filter="all">全部 (' + allLevelCards.length + ")</button>" +
         '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "learning" ? "active" : "") + '" data-fc-filter="learning">待加強</button>' +
         '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "mastered" ? "active" : "") + '" data-fc-filter="mastered">已掌握</button>' +
-        "</div></div>" +
+        "</div>" +
+        '<button type="button" class="btn btn-sm btn-primary ' + (ui.fcAiLoading ? "is-loading" : "") + '" data-action="ai-more-flashcards">' +
+        (ui.fcAiLoading ? "⏳ AI 生成中..." : "✨ AI 更新／擴充單字 (+8張)") +
+        "</button>" +
+        "</div>" +
         '<div class="card" style="text-align:center;padding:40px">' +
-        "<p>這個篩選分類目前沒有單字卡片。</p>" +
-        '<button type="button" class="btn btn-primary" data-fc-filter="all">顯示全部單字</button>' +
+        "<p>這個篩選分類目前沒有待複習單字！你可以切換到「全部」，或直接請 AI 生成新單字。</p>" +
+        '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-ghost" data-fc-filter="all">顯示全部單字</button>' +
+        '<button type="button" class="btn btn-primary ' + (ui.fcAiLoading ? "is-loading" : "") + '" data-action="ai-more-flashcards">' +
+        (ui.fcAiLoading ? "⏳ AI 生成中..." : "✨ AI 生成新單字 (+8張)") +
+        "</button>" +
+        "</div>" +
         "</div></div>"
       );
     }
@@ -839,6 +915,7 @@ LearnJP.App = (function () {
     const card = cards[ui.flashcardIndex];
     const mStatus = state.cardMastery[card.id];
     const mInfo = mStatus ? masteryMap[mStatus] : { label: "新單字", cls: "badge-neutral" };
+    const isLastCard = ui.flashcardIndex === cards.length - 1;
 
     return (
       headerHtml +
@@ -857,11 +934,18 @@ LearnJP.App = (function () {
       (ui.flashcardFilter === "mastered" ? "active" : "") +
       '" data-fc-filter="mastered">已掌握</button>' +
       "</div>" +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
       '<span class="badge badge-neutral">第 ' +
       (ui.flashcardIndex + 1) +
       " / " +
       cards.length +
       " 張</span>" +
+      '<button type="button" class="btn btn-sm btn-primary ' +
+      (ui.fcAiLoading ? "is-loading" : "") +
+      '" data-action="ai-more-flashcards">' +
+      (ui.fcAiLoading ? "⏳ AI 生成中..." : "✨ AI 更新／擴充單字 (+8張)") +
+      "</button>" +
+      "</div>" +
       "</div>" +
       '<div class="flashcard-scene" id="flashcard-scene" role="button" tabindex="0" aria-label="點擊翻轉單字卡">' +
       '<div class="flashcard-inner ' +
@@ -869,7 +953,7 @@ LearnJP.App = (function () {
       '">' +
       // Front
       '<div class="flashcard-face flashcard-front">' +
-      '<div style="display:flex;gap:8px;align-items:center">' +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center">' +
       '<span class="badge badge-neutral">' +
       LearnJP.escapeHtml(card.pos) +
       "</span>" +
@@ -878,6 +962,7 @@ LearnJP.App = (function () {
       '">' +
       mInfo.label +
       "</span>" +
+      (card._origin === "ai" ? '<span class="badge badge-intermediate">✨ AI 新增</span>' : "") +
       "</div>" +
       '<div class="fc-word">' +
       LearnJP.formatRuby(card.word) +
@@ -931,6 +1016,18 @@ LearnJP.App = (function () {
       '<button type="button" class="btn btn-sm btn-ghost" data-action="flip-card">🔄 翻面</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="1">下一張 ▶</button>' +
       "</div>" +
+      (isLastCard
+        ? '<div class="end-deck-banner">' +
+          '<div><strong>🎉 已看完本輪最後一張單字！</strong><div style="font-size:0.84rem;color:var(--text-muted)">想直接擴充更多「' +
+          LearnJP.escapeHtml(levelMeta.shortName) +
+          '」不重複單字嗎？</div></div>' +
+          '<button type="button" class="btn btn-primary ' +
+          (ui.fcAiLoading ? "is-loading" : "") +
+          '" data-action="ai-more-flashcards">' +
+          (ui.fcAiLoading ? "⏳ AI 生成中..." : "✨ 立即由 AI 生成新一批單字 (+8張)") +
+          "</button>" +
+          "</div>"
+        : "") +
       "</div>"
     );
   }
@@ -1506,7 +1603,14 @@ LearnJP.App = (function () {
           : "所有題目都已紮實掌握，XP 與連續天數已同步更新！") +
         "</p>" +
         "</div>" +
-        '<div style="display:flex;justify-content:center;gap:10px">' +
+        '<div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">' +
+        (qz.mode !== "kana"
+          ? '<button type="button" class="btn btn-accent ' +
+            (ui.quizAiLoading ? "is-loading" : "") +
+            '" data-action="ai-continue-quiz">' +
+            (ui.quizAiLoading ? "✨ AI 正在出題中..." : "✨ AI 生成新題再練一輪 (5題)") +
+            "</button>"
+          : "") +
         '<button type="button" class="btn btn-primary" data-action="close-quiz">返回學習頁面</button>' +
         "</div>";
       return;
@@ -1843,15 +1947,146 @@ LearnJP.App = (function () {
           if (pm) pm.hidden = true;
           const unit = LearnJP.CourseData.units.find(function (u) { return u.id === unitId; });
           if (unit) {
+            const unitQs = (unit.questions || []).length > 8 ? unit.questions.slice(-8) : unit.questions;
             startQuiz({
               title: unit.icon + " " + unit.title,
               mode: "unit",
               level: unit.level,
               unitId: unit.id,
               xpReward: unit.xpReward,
-              questions: unit.questions
+              questions: unitQs
             });
           }
+          return;
+        }
+        if (act === "confirm-modal-apikey" && LearnJP.AiGenerator) {
+          const inp = byId("modal-apikey-input");
+          const errEl = byId("modal-apikey-err");
+          const ok = LearnJP.AiGenerator.setApiKey(inp ? inp.value : "");
+          if (!ok || !LearnJP.AiGenerator.hasApiKey()) {
+            if (errEl) errEl.textContent = "請貼上有效的 Gemini API Key（至少 9 個字元）。";
+            return;
+          }
+          const am = byId("apikey-modal");
+          if (am) am.hidden = true;
+          showToast("🔑 已儲存金鑰！正在立即為你生成題庫⋯⋯");
+          const cb = ui.pendingAiCallback;
+          ui.pendingAiCallback = null;
+          if (typeof cb === "function") cb();
+          return;
+        }
+        if (act === "ai-more-flashcards" && LearnJP.AiGenerator) {
+          if (ui.fcAiLoading) return;
+          ensureApiKeyOrPrompt(function () {
+            const curLvl = LearnJP.Storage.getState().level;
+            ui.fcAiLoading = true;
+            renderCurrentView();
+            LearnJP.AiGenerator.generateFlashcards({
+              level: curLvl,
+              topic: LearnJP.CourseData.levels[curLvl].shortName + " 實用高頻單字",
+              count: 8
+            })
+              .then(function (newCards) {
+                ui.fcAiLoading = false;
+                if (ui.flashcardFilter === "mastered") ui.flashcardFilter = "all";
+                const updatedDeck = getFilteredFlashcards();
+                const firstNewId = newCards[0] && newCards[0].id;
+                const foundIdx = updatedDeck.findIndex(function (c) { return c.id === firstNewId; });
+                ui.flashcardIndex = foundIdx !== -1 ? foundIdx : Math.max(0, updatedDeck.length - newCards.length);
+                ui.flashcardFlipped = false;
+                showToast("✨ 已新增 " + newCards.length + " 張全新單字閃卡！");
+                renderCurrentView();
+              })
+              .catch(function (err) {
+                ui.fcAiLoading = false;
+                renderCurrentView();
+                showToast("❌ AI 生成閃卡失敗：" + (err && err.message ? err.message : "請檢查金鑰與網路"));
+              });
+          });
+          return;
+        }
+        if (act === "ai-refresh-unit" && LearnJP.AiGenerator) {
+          if (ui.courseAiLoading) return;
+          const unitId = actionEl.getAttribute("data-unit");
+          const unit = LearnJP.CourseData.units.find(function (u) { return u.id === unitId; });
+          if (!unit) return;
+          ensureApiKeyOrPrompt(function () {
+            ui.courseAiLoading = true;
+            renderCurrentView();
+            LearnJP.AiGenerator.generateUnitQuestions({ unit: unit, count: 5 })
+              .then(function (newQs) {
+                ui.courseAiLoading = false;
+                renderCurrentView();
+                showToast("✨ 已為「" + unit.title + "」生成 " + newQs.length + " 道全新題目！");
+                startQuiz({
+                  title: unit.icon + " " + unit.title + " (AI 新題)",
+                  mode: "unit",
+                  level: unit.level,
+                  unitId: unit.id,
+                  xpReward: unit.xpReward,
+                  questions: newQs
+                });
+              })
+              .catch(function (err) {
+                ui.courseAiLoading = false;
+                renderCurrentView();
+                showToast("❌ AI 出題失敗：" + (err && err.message ? err.message : "請檢查金鑰與網路"));
+              });
+          });
+          return;
+        }
+        if (act === "ai-generate-unit" && LearnJP.AiGenerator) {
+          if (ui.courseAiLoading) return;
+          ensureApiKeyOrPrompt(function () {
+            const curLvl = LearnJP.Storage.getState().level;
+            ui.courseAiLoading = true;
+            renderCurrentView();
+            LearnJP.AiGenerator.generateCourseUnit({ level: curLvl })
+              .then(function (newUnit) {
+                ui.courseAiLoading = false;
+                showToast("🎉 已建立全新單元「" + newUnit.title + "」！現在可預習或闖關");
+                renderCurrentView();
+              })
+              .catch(function (err) {
+                ui.courseAiLoading = false;
+                renderCurrentView();
+                showToast("❌ AI 生成新單元失敗：" + (err && err.message ? err.message : "請檢查金鑰與網路"));
+              });
+          });
+          return;
+        }
+        if (act === "ai-continue-quiz" && ui.quiz && LearnJP.AiGenerator) {
+          if (ui.quizAiLoading) return;
+          const prevQuiz = ui.quiz;
+          ensureApiKeyOrPrompt(function () {
+            ui.quizAiLoading = true;
+            renderQuizModal();
+            const unit = prevQuiz.unitId
+              ? LearnJP.CourseData.units.find(function (u) { return u.id === prevQuiz.unitId; })
+              : null;
+            const promise = unit
+              ? LearnJP.AiGenerator.generateUnitQuestions({ unit: unit, count: 5 })
+              : LearnJP.AiGenerator.generateQuestions({ level: prevQuiz.level, topic: ui.aiTopic || "日常綜合", count: 5 });
+
+            promise
+              .then(function (newQs) {
+                ui.quizAiLoading = false;
+                showToast("✨ 已生成 " + newQs.length + " 道新題，立刻繼續挑戰！");
+                startQuiz({
+                  title: unit ? unit.icon + " " + unit.title + " (AI 加練)" : "✨ AI 續關挑戰",
+                  mode: unit ? "unit" : "ai",
+                  level: prevQuiz.level,
+                  unitId: unit ? unit.id : null,
+                  xpReward: prevQuiz.xpReward || 45,
+                  questions: newQs
+                });
+              })
+              .catch(function (err) {
+                ui.quizAiLoading = false;
+                renderQuizModal();
+                showToast("❌ AI 生成失敗：" + (err && err.message ? err.message : "請檢查金鑰與網路"));
+              });
+          });
           return;
         }
         if (act === "start-daily") {
@@ -2444,22 +2679,41 @@ LearnJP.runSelfTest = function () {
     assert(LearnJP.KanaData.dakuon.length === 25, "Expected 25 dakuon");
     assert(LearnJP.KanaData.youon.length === 33, "Expected 33 youon");
 
-    // 2. Validate CourseData
+    // 2. Validate expanded CourseData (6 units x 8 questions per level, 30 flashcards per level)
     const levels = ["beginner", "intermediate", "advanced"];
+    const seenUnitQIds = new Set();
+    const seenFcIds = new Set();
     levels.forEach(function (lvl) {
       assert(LearnJP.CourseData.levels[lvl], "Missing level meta " + lvl);
       const units = LearnJP.CourseData.units.filter(function (u) { return u.level === lvl; });
-      assert(units.length === 3, "Expected 3 units for " + lvl);
+      assert(units.length === 6, "Expected 6 units for " + lvl + ", got " + units.length);
       units.forEach(function (u) {
-        assert(u.questions.length === 5, "Expected 5 questions in unit " + u.id);
-        u.questions.forEach(function (q, qi) { validateQuestion(q, u.id + "[" + qi + "]"); });
+        assert(u.questions.length === 8, "Expected 8 questions in unit " + u.id + ", got " + u.questions.length);
+        u.questions.forEach(function (q, qi) {
+          validateQuestion(q, u.id + "[" + qi + "]");
+          assert(!seenUnitQIds.has(q.id), "Duplicate unit question id: " + q.id);
+          seenUnitQIds.add(q.id);
+        });
       });
       const cards = LearnJP.CourseData.flashcards.filter(function (c) { return c.level === lvl; });
-      assert(cards.length === 12, "Expected 12 flashcards for " + lvl);
+      assert(cards.length === 30, "Expected 30 flashcards for " + lvl + ", got " + cards.length);
+      cards.forEach(function (c) {
+        assert(!seenFcIds.has(c.id), "Duplicate flashcard id: " + c.id);
+        seenFcIds.add(c.id);
+      });
     });
 
-    // 3. Validate Daily Challenge date rotation across 3 consecutive days
+    // 3. Validate expanded Daily Challenge pool (30 per level, 28 expressions) & 3-day rotation
+    assert(LearnJP.ChallengeData.expressions.length === 28, "Expected 28 built-in expressions");
+    const seenDailyQIds = new Set();
     levels.forEach(function (lvl) {
+      const pool = LearnJP.ChallengeData.pool[lvl];
+      assert(pool.length === 30, "Expected 30 daily questions for " + lvl + ", got " + pool.length);
+      pool.forEach(function (q, qi) {
+        validateQuestion(q, "daily-" + lvl + "[" + qi + "]");
+        assert(!seenDailyQIds.has(q.id), "Duplicate daily question id: " + q.id);
+        seenDailyQIds.add(q.id);
+      });
       const b1 = LearnJP.ChallengeData.getDailyBundle("2026-12-09", lvl);
       const b2 = LearnJP.ChallengeData.getDailyBundle("2026-12-10", lvl);
       const b3 = LearnJP.ChallengeData.getDailyBundle("2026-12-11", lvl);
@@ -2558,6 +2812,18 @@ LearnJP.runSelfTest = function () {
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
 
     if (!hadKeyBefore) LearnJP.AiGenerator.clearApiKey();
+
+    // 8. Inline API key modal triggers from flashcards when no key is set
+    if (!hadKeyBefore) {
+      document.querySelector('#main-nav .nav-item[data-view="flashcards"]').click();
+      const inlineAiBtn = document.querySelector('[data-action="ai-more-flashcards"]');
+      assert(inlineAiBtn, "Missing inline ai-more-flashcards button");
+      inlineAiBtn.click();
+      const apiModal = document.getElementById("apikey-modal");
+      assert(apiModal && !apiModal.hidden, "Inline apikey-modal did not open");
+      apiModal.querySelector('[data-close-modal="apikey-modal"]').click();
+      document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    }
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");

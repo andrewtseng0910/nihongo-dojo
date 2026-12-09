@@ -4,6 +4,8 @@ LearnJP.AiGenerator = (function () {
   const KEY_STORAGE = "learnjp_gemini_key_v1";
   const MODEL_STORAGE = "learnjp_gemini_model_v1";
   const BANK_STORAGE = "learnjp_ai_bank_v1";
+  const UNIT_Q_STORAGE = "learnjp_ai_unit_questions_v1";
+  const AI_UNITS_STORAGE = "learnjp_ai_units_v1";
   const LEVELS = ["beginner", "intermediate", "advanced"];
 
   const DEFAULT_MODELS = [
@@ -119,8 +121,43 @@ LearnJP.AiGenerator = (function () {
     safeWrite(BANK_STORAGE, JSON.stringify(bank));
   }
 
+  function loadUnitQuestionsMap() {
+    try {
+      const parsed = JSON.parse(safeRead(UNIT_Q_STORAGE) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveUnitQuestionsMap(map) {
+    safeWrite(UNIT_Q_STORAGE, JSON.stringify(map || {}));
+  }
+
+  function loadAiUnits() {
+    try {
+      const parsed = JSON.parse(safeRead(AI_UNITS_STORAGE) || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveAiUnits(list) {
+    safeWrite(AI_UNITS_STORAGE, JSON.stringify(list || []));
+  }
+
   function getStats() {
     const b = loadBank();
+    const uMap = loadUnitQuestionsMap();
+    let unitQCount = 0;
+    Object.keys(uMap).forEach(function (uid) {
+      if (Array.isArray(uMap[uid])) unitQCount += uMap[uid].length;
+    });
+    const aiUnits = loadAiUnits();
+    aiUnits.forEach(function (u) {
+      if (Array.isArray(u.questions)) unitQCount += u.questions.length;
+    });
     const byLevel = {
       beginner: b.questions.beginner.length,
       intermediate: b.questions.intermediate.length,
@@ -128,15 +165,27 @@ LearnJP.AiGenerator = (function () {
     };
     return {
       byLevel: byLevel,
-      totalQuestions: byLevel.beginner + byLevel.intermediate + byLevel.advanced,
-      totalFlashcards: b.flashcards.length
+      totalQuestions: byLevel.beginner + byLevel.intermediate + byLevel.advanced + unitQCount,
+      totalFlashcards: b.flashcards.length,
+      customUnits: aiUnits.length
     };
   }
 
   function clearAiBank() {
     safeWrite(BANK_STORAGE, "");
+    safeWrite(UNIT_Q_STORAGE, "");
+    safeWrite(AI_UNITS_STORAGE, "");
     if (LearnJP.CloudSync && typeof LearnJP.CloudSync.removeOriginFromMemory === "function") {
       LearnJP.CloudSync.removeOriginFromMemory("ai");
+    }
+    if (LearnJP.CourseData && Array.isArray(LearnJP.CourseData.units)) {
+      LearnJP.CourseData.units = LearnJP.CourseData.units.filter(function (u) {
+        if (u._isAiUnit) return false;
+        if (Array.isArray(u.questions)) {
+          u.questions = u.questions.filter(function (q) { return q._origin !== "ai"; });
+        }
+        return true;
+      });
     }
   }
 
@@ -447,13 +496,27 @@ LearnJP.AiGenerator = (function () {
 
   async function generateFlashcards(opts) {
     const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
-    const topic = String((opts && opts.topic) || "日常高頻單字").trim();
-    const count = Math.min(10, Math.max(4, Number((opts && opts.count) || 6)));
+    const topic = String((opts && opts.topic) || "該程度高頻實用單字").trim();
+    const count = Math.min(12, Math.max(4, Number((opts && opts.count) || 8)));
+
+    const existingWords = [];
+    if (LearnJP.CourseData && Array.isArray(LearnJP.CourseData.flashcards)) {
+      LearnJP.CourseData.flashcards.forEach(function (fc) {
+        if (fc.level === level && fc.word) {
+          const clean = LearnJP.stripRuby ? LearnJP.stripRuby(fc.word) : fc.word;
+          if (clean) existingWords.push(clean);
+        }
+      });
+    }
+    const avoidClause = existingWords.length
+      ? "請務必避開以下已存在字庫的單字，產生全新不重複的單字：" + existingWords.slice(-65).join("、") + "。"
+      : "";
 
     const prompt = [
       "你是專業的繁體中文日語教師，請針對主題「" + topic + "」與程度「" + LEVEL_GUIDE[level] + "」精選 " + count + " 個實用單字閃卡。",
+      avoidClause,
       "請回傳一個 JSON 物件：{ \"flashcards\": [ ... ] }。",
-      "每張閃卡格式：{ \"word\": \"{漢字|かな}或假名\", \"reading\": \"平假名讀音\", \"pitch\": \"如 ⓪ 或 ①\", \"pos\": \"詞性\", \"meaning\": \"繁體中文意思\", \"exampleJp\": \"含 {漢字|かな} 標註的日文例句\", \"exampleZh\": \"例句繁中翻譯\" }。"
+      "每張閃卡格式：{ \"word\": \"{漢字|かな}或假名\", \"reading\": \"平假名讀音\", \"pitch\": \"如 ⓪ 或 ①\", \"pos\": \"詞性\", \"meaning\": \"台灣繁體中文意思\", \"exampleJp\": \"含 {漢字|かな} 標註的日文例句\", \"exampleZh\": \"例句繁中翻譯\" }。"
     ].join("\n");
 
     const parsed = await callAiJson(prompt);
@@ -474,17 +537,175 @@ LearnJP.AiGenerator = (function () {
     }
 
     const bank = loadBank();
-    bank.flashcards = valid.concat(bank.flashcards).slice(0, 80);
+    bank.flashcards = bank.flashcards.concat(valid).slice(-120);
     saveBank(bank);
 
-    LearnJP.CloudSync.mergePackIntoMemory({ flashcards: valid }, "ai");
+    LearnJP.CloudSync.mergePackIntoMemory({ flashcards: valid }, "ai", { appendFlashcards: true });
     return valid;
+  }
+
+  async function generateUnitQuestions(opts) {
+    const unit = opts && opts.unit;
+    if (!unit) throw new Error("找不到指定課程單元。");
+    const level = LEVELS.indexOf(unit.level) !== -1 ? unit.level : "beginner";
+    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
+
+    const grammarText = (unit.grammarNotes || [])
+      .map(function (g) { return g.pattern + "（" + g.explain + "）"; })
+      .join("；");
+    const existingPrompts = (unit.questions || [])
+      .slice(-12)
+      .map(function (q) { return q.prompt; })
+      .join(" / ");
+
+    const prompt = [
+      "你是專業的繁體中文日語教師，請為課程單元「" + unit.title + "」（副標：" + unit.subtitle + "）與程度「" + LEVEL_GUIDE[level] + "」設計 " + count + " 道全新的互動練習題。",
+      grammarText ? "本單元核心文法：" + grammarText : "",
+      existingPrompts ? "請設計與以下現有題目不重複的新情境：" + existingPrompts : "",
+      "請回傳一個 JSON 物件：{ \"questions\": [ ... ] }。",
+      "規則：",
+      "1. 題型需混合 \"choice\"（單選題）、\"builder\"（句子重組）與 \"listening\"（聽力理解）。",
+      "2. 題幹與 explanation 文法解析一律使用台灣繁體中文。",
+      "3. 題目與選項日文漢字請用 {漢字|かな} 標註振假名，但 audioText 必須為純日文假名或漢字（不可含 {} 與 |）。",
+      "4. choice 格式：{ \"type\": \"choice\", \"prompt\": \"...\", \"jpSentence\": \"...\", \"audioText\": \"...\", \"options\": [4個選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
+      "5. listening 格式：{ \"type\": \"listening\", \"prompt\": \"...\", \"audioText\": \"純日文句子\", \"phoneticHint\": \"羅馬拼音\", \"options\": [4個中文意思選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
+      "6. builder 格式：{ \"type\": \"builder\", \"prompt\": \"重組句子：...\", \"tiles\": [包含正確碎片與1個干擾碎片並打亂順序], \"answerTiles\": [正確順序詞彙陣列], \"audioText\": \"...\", \"explanation\": \"...\" }"
+    ].filter(Boolean).join("\n");
+
+    const parsed = await callAiJson(prompt);
+    const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
+    const stamp = Date.now();
+    const valid = [];
+
+    rawList.forEach(function (item, idx) {
+      const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-uq-" + unit.id + "-" + stamp + "-" + idx);
+      if (norm) {
+        norm._origin = "ai";
+        valid.push(norm);
+      }
+    });
+
+    if (!valid.length) {
+      throw new Error("AI 產生的單元題目格式未通過驗證，請再試一次。");
+    }
+
+    unit.questions = (unit.questions || []).concat(valid);
+    if (unit._isAiUnit) {
+      const aiUnits = loadAiUnits();
+      const target = aiUnits.find(function (u) { return u.id === unit.id; });
+      if (target) {
+        target.questions = unit.questions;
+        saveAiUnits(aiUnits);
+      }
+    } else {
+      const map = loadUnitQuestionsMap();
+      map[unit.id] = (Array.isArray(map[unit.id]) ? map[unit.id] : []).concat(valid).slice(-40);
+      saveUnitQuestionsMap(map);
+    }
+    return valid;
+  }
+
+  async function generateCourseUnit(opts) {
+    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
+    const existingUnits = (LearnJP.CourseData.units || []).filter(function (u) { return u.level === level; });
+    const existingTitles = existingUnits.map(function (u) { return u.title; }).join("、");
+
+    const prompt = [
+      "你是專業的繁體中文日語課程設計師，請為「" + LEVEL_GUIDE[level] + "」設計 1 個全新的實戰學習單元。",
+      existingTitles ? "請避開以下已存在的單元主題，挑選新的生活或職場實用主題：" + existingTitles : "",
+      "請回傳一個 JSON 物件，格式如下：",
+      "{",
+      "  \"icon\": \"單一適合的 emoji\",",
+      "  \"title\": \"簡潔單元標題（繁體中文）\",",
+      "  \"subtitle\": \"2-3個核心句型或主題關鍵字\",",
+      "  \"grammarNotes\": [ { \"pattern\": \"句型\", \"explain\": \"繁中解析\", \"example\": \"含{漢字|かな}的日文例句。（中文翻譯）\" } ],",
+      "  \"vocabPreview\": [ { \"jp\": \"{漢字|かな}\", \"romaji\": \"romaji\", \"meaning\": \"繁中意思\" } ],",
+      "  \"questions\": [ 5 道混合 choice / builder / listening 的測驗題 ]",
+      "}",
+      "注意：grammarNotes 2-3 個、vocabPreview 4 個、questions 至少 5 個（格式皆須符合 choice/listening 4選項+answer 0..3，builder 須含完整 answerTiles）。"
+    ].filter(Boolean).join("\n");
+
+    const parsed = await callAiJson(prompt);
+    const title = String((parsed && parsed.title) || "").trim();
+    const subtitle = String((parsed && parsed.subtitle) || "").trim();
+    const rawQs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
+    const stamp = Date.now();
+    const unitId = "ai-u-" + level + "-" + stamp;
+    const validQs = [];
+
+    rawQs.forEach(function (q, idx) {
+      const norm = LearnJP.CloudSync.normalizeQuestion(q, level, unitId + "-q" + idx);
+      if (norm) {
+        norm._origin = "ai";
+        validQs.push(norm);
+      }
+    });
+
+    if (!title || validQs.length < 4) {
+      throw new Error("AI 產生的單元內容不完整，請再試一次。");
+    }
+
+    const grammarNotes = Array.isArray(parsed.grammarNotes)
+      ? parsed.grammarNotes.filter(function (g) { return g && g.pattern && g.explain; }).slice(0, 4)
+      : [];
+    const vocabPreview = Array.isArray(parsed.vocabPreview)
+      ? parsed.vocabPreview.filter(function (v) { return v && v.jp && v.meaning; }).slice(0, 6)
+      : [];
+
+    const newUnit = {
+      id: unitId,
+      level: level,
+      order: existingUnits.length + 1,
+      icon: String(parsed.icon || "✨"),
+      title: title,
+      subtitle: subtitle || "AI 擴充實戰主題",
+      xpReward: 45,
+      _isAiUnit: true,
+      grammarNotes: grammarNotes.length
+        ? grammarNotes
+        : [{ pattern: title, explain: subtitle || "核心情境表達練習。", example: validQs[0].audioText || "" }],
+      vocabPreview: vocabPreview,
+      questions: validQs
+    };
+
+    LearnJP.CourseData.units.push(newUnit);
+    const aiUnits = loadAiUnits();
+    aiUnits.push(newUnit);
+    saveAiUnits(aiUnits.slice(-20));
+
+    return newUnit;
   }
 
   function init() {
     const bank = loadBank();
     if (LearnJP.CloudSync && typeof LearnJP.CloudSync.mergePackIntoMemory === "function") {
-      LearnJP.CloudSync.mergePackIntoMemory(bank, "ai");
+      LearnJP.CloudSync.mergePackIntoMemory(bank, "ai", { appendFlashcards: true });
+    }
+    if (LearnJP.CourseData && Array.isArray(LearnJP.CourseData.units)) {
+      const existingUnitIds = new Set(LearnJP.CourseData.units.map(function (u) { return u.id; }));
+      const aiUnits = loadAiUnits();
+      aiUnits.forEach(function (u) {
+        if (u && u.id && !existingUnitIds.has(u.id)) {
+          u._isAiUnit = true;
+          LearnJP.CourseData.units.push(u);
+          existingUnitIds.add(u.id);
+        }
+      });
+
+      const uMap = loadUnitQuestionsMap();
+      LearnJP.CourseData.units.forEach(function (unit) {
+        const extra = uMap[unit.id];
+        if (Array.isArray(extra) && extra.length) {
+          const seenQ = new Set((unit.questions || []).map(function (q) { return q.id; }));
+          extra.forEach(function (q) {
+            if (q && q.id && !seenQ.has(q.id)) {
+              q._origin = "ai";
+              unit.questions.push(q);
+              seenQ.add(q.id);
+            }
+          });
+        }
+      });
     }
   }
 
@@ -501,6 +722,8 @@ LearnJP.AiGenerator = (function () {
     getStats: getStats,
     clearAiBank: clearAiBank,
     generateQuestions: generateQuestions,
-    generateFlashcards: generateFlashcards
+    generateFlashcards: generateFlashcards,
+    generateUnitQuestions: generateUnitQuestions,
+    generateCourseUnit: generateCourseUnit
   };
 })();
