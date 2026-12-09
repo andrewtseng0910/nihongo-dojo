@@ -85,19 +85,37 @@ async function discoverFlashModels() {
   }
 }
 
-async function tryGeminiModel(model, promptText) {
+function buildGenConfig(model, skipThinking) {
+  const cfg = { temperature: 0.75, maxOutputTokens: 1600, responseMimeType: 'application/json' };
+  if (!skipThinking) {
+    if (/lite/i.test(model)) {
+      // Flash-Lite defaults to non-thinking
+    } else if (/gemini-2\.5/i.test(model)) {
+      cfg.thinkingConfig = { thinkingBudget: 0 };
+    } else if (/gemini-[34]|gemini-flash-latest/i.test(model)) {
+      cfg.thinkingConfig = { thinkingLevel: 'minimal' };
+    }
+  }
+  return cfg;
+}
+
+async function tryGeminiModel(model, promptText, skipThinking = false) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(API_KEY)}`;
+  const cfg = buildGenConfig(model, skipThinking);
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ parts: [{ text: promptText }] }],
-      generationConfig: { temperature: 0.85, responseMimeType: 'application/json' }
+      generationConfig: cfg
     })
   });
   if (!res.ok) {
     const errText = await res.text();
     const fatal = res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(errText);
+    if (res.status === 400 && !fatal && !skipThinking && cfg.thinkingConfig) {
+      return tryGeminiModel(model, promptText, true);
+    }
     return { ok: false, fatal, msg: `Gemini HTTP ${res.status} (${model}): ${errText}` };
   }
   const data = await res.json();
@@ -109,7 +127,15 @@ async function tryGeminiModel(model, promptText) {
 }
 
 async function callGemini(promptText) {
-  const staticModels = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'];
+  const staticModels = [
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-3.8-flash',
+    'gemini-flash-latest',
+    'gemini-2.5-flash'
+  ];
   const tried = new Set();
   let lastMsg = '';
 

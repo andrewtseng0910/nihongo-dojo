@@ -2,18 +2,19 @@ window.LearnJP = window.LearnJP || {};
 
 LearnJP.AiGenerator = (function () {
   const KEY_STORAGE = "learnjp_gemini_key_v1";
-  const MODEL_STORAGE = "learnjp_gemini_model_v1";
+  const MODEL_STORAGE = "learnjp_gemini_fast_model_v2";
   const BANK_STORAGE = "learnjp_ai_bank_v1";
   const UNIT_Q_STORAGE = "learnjp_ai_unit_questions_v1";
   const AI_UNITS_STORAGE = "learnjp_ai_units_v1";
   const LEVELS = ["beginner", "intermediate", "advanced"];
 
   const DEFAULT_MODELS = [
-    "gemini-flash-latest",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
+    "gemini-flash-lite-latest",
     "gemini-3.5-flash-lite",
-    "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
     "gemini-2.5-flash"
   ];
 
@@ -24,6 +25,13 @@ LearnJP.AiGenerator = (function () {
   };
 
   let lastUsedModel = "";
+  const noThinkingModels = {};
+  const prefetchCache = {
+    flashcards: {},
+    unitQuestions: {},
+    levelQuestions: {},
+    inFlight: {}
+  };
 
   function safeRead(key) {
     try {
@@ -53,6 +61,13 @@ LearnJP.AiGenerator = (function () {
     return s;
   }
 
+  function clearPrefetchCache() {
+    prefetchCache.flashcards = {};
+    prefetchCache.unitQuestions = {};
+    prefetchCache.levelQuestions = {};
+    prefetchCache.inFlight = {};
+  }
+
   function getApiKey() {
     return sanitizeKey(safeRead(KEY_STORAGE) || "");
   }
@@ -67,6 +82,7 @@ LearnJP.AiGenerator = (function () {
       safeWrite(KEY_STORAGE, "");
       safeWrite(MODEL_STORAGE, "");
       lastUsedModel = "";
+      clearPrefetchCache();
       return false;
     }
     const prev = getApiKey();
@@ -74,6 +90,7 @@ LearnJP.AiGenerator = (function () {
     if (prev !== clean) {
       safeWrite(MODEL_STORAGE, "");
       lastUsedModel = "";
+      clearPrefetchCache();
     }
     return true;
   }
@@ -82,6 +99,7 @@ LearnJP.AiGenerator = (function () {
     safeWrite(KEY_STORAGE, "");
     safeWrite(MODEL_STORAGE, "");
     lastUsedModel = "";
+    clearPrefetchCache();
   }
 
   function getMaskedKey() {
@@ -175,6 +193,7 @@ LearnJP.AiGenerator = (function () {
     safeWrite(BANK_STORAGE, "");
     safeWrite(UNIT_Q_STORAGE, "");
     safeWrite(AI_UNITS_STORAGE, "");
+    clearPrefetchCache();
     if (LearnJP.CloudSync && typeof LearnJP.CloudSync.removeOriginFromMemory === "function") {
       LearnJP.CloudSync.removeOriginFromMemory("ai");
     }
@@ -259,6 +278,25 @@ LearnJP.AiGenerator = (function () {
     return raw || "AI 伺服器請求失敗 (HTTP " + status + ")";
   }
 
+  function _buildGenerationConfig(modelId, skipThinking) {
+    const cfg = {
+      temperature: 0.75,
+      maxOutputTokens: 1600,
+      responseMimeType: "application/json"
+    };
+    const m = String(modelId || "");
+    if (!skipThinking && !noThinkingModels[m]) {
+      if (/lite/i.test(m)) {
+        // Flash-Lite models default to non-thinking / lowest latency without extra thinkingConfig
+      } else if (/gemini-2\.5/i.test(m)) {
+        cfg.thinkingConfig = { thinkingBudget: 0 };
+      } else if (/gemini-[34]|gemini-flash-latest/i.test(m)) {
+        cfg.thinkingConfig = { thinkingLevel: "minimal" };
+      }
+    }
+    return cfg;
+  }
+
   async function callOpenAiJson(apiKey, promptText) {
     let res;
     try {
@@ -270,7 +308,8 @@ LearnJP.AiGenerator = (function () {
         },
         body: JSON.stringify({
           model: "gpt-4o-mini",
-          temperature: 0.8,
+          temperature: 0.75,
+          max_tokens: 1600,
           response_format: { type: "json_object" },
           messages: [{ role: "user", content: promptText }]
         })
@@ -297,12 +336,14 @@ LearnJP.AiGenerator = (function () {
     return extractJsonPayload(content);
   }
 
-  async function tryGeminiModel(apiKey, modelId, promptText) {
+  async function tryGeminiModel(apiKey, modelId, promptText, skipThinking) {
     const endpoint =
       "https://generativelanguage.googleapis.com/v1beta/models/" +
       encodeURIComponent(modelId) +
       ":generateContent?key=" +
       encodeURIComponent(apiKey);
+
+    const cfg = _buildGenerationConfig(modelId, skipThinking);
 
     let res;
     try {
@@ -311,10 +352,7 @@ LearnJP.AiGenerator = (function () {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.8,
-            responseMimeType: "application/json"
-          }
+          generationConfig: cfg
         })
       });
     } catch (netErr) {
@@ -340,6 +378,13 @@ LearnJP.AiGenerator = (function () {
         res.status === 401 ||
         res.status === 403 ||
         /API_KEY_INVALID|API key not valid/i.test(rawMsg);
+
+      // If thinkingConfig isn't accepted by this specific model variant, immediately retry without thinkingConfig
+      if (res.status === 400 && !isFatalKey && !skipThinking && cfg.thinkingConfig) {
+        noThinkingModels[modelId] = true;
+        return tryGeminiModel(apiKey, modelId, promptText, true);
+      }
+
       return {
         ok: false,
         status: res.status,
@@ -374,9 +419,12 @@ LearnJP.AiGenerator = (function () {
         });
 
       filtered.sort(function (a, b) {
-        const aFlash = /flash/i.test(a) ? 0 : 1;
-        const bFlash = /flash/i.test(b) ? 0 : 1;
-        return aFlash - bFlash;
+        const rank = function (n) {
+          if (/flash-lite|lite/i.test(n)) return 0;
+          if (/flash/i.test(n)) return 1;
+          return 2;
+        };
+        return rank(a) - rank(b);
       });
       return filtered;
     } catch (e) {
@@ -407,7 +455,7 @@ LearnJP.AiGenerator = (function () {
     for (let i = 0; i < queue.length; i++) {
       const m = queue[i];
       tried[m] = true;
-      const attempt = await tryGeminiModel(apiKey, m, promptText);
+      const attempt = await tryGeminiModel(apiKey, m, promptText, false);
       if (attempt.ok) {
         lastUsedModel = m;
         safeWrite(MODEL_STORAGE, m);
@@ -427,7 +475,7 @@ LearnJP.AiGenerator = (function () {
       if (tried[dm]) continue;
       tried[dm] = true;
       extraTried++;
-      const attempt2 = await tryGeminiModel(apiKey, dm, promptText);
+      const attempt2 = await tryGeminiModel(apiKey, dm, promptText, false);
       if (attempt2.ok) {
         lastUsedModel = dm;
         safeWrite(MODEL_STORAGE, dm);
@@ -451,22 +499,17 @@ LearnJP.AiGenerator = (function () {
     }
   }
 
-  async function generateQuestions(opts) {
-    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
-    const topic = String((opts && opts.topic) || "日常實用與綜合挑戰").trim();
-    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
-
+  // ==================== Internal Pure Fetch + Validate Helpers ====================
+  async function _fetchValidLevelQuestions(level, topic, count) {
     const prompt = [
-      "你是專業的繁體中文日語教師，請針對主題「" + topic + "」與程度「" + LEVEL_GUIDE[level] + "」設計 " + count + " 道高品質互動測驗題。",
-      "請回傳一個 JSON 物件，格式為：{ \"questions\": [ ... ] }。",
+      "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 題。",
+      "回傳 JSON：{ \"questions\": [ ... ] }。",
       "規則：",
-      "1. 題型需混合 \"choice\"（單選題）、\"builder\"（句子重組）與 \"listening\"（聽力理解）。",
-      "2. 所有題目說明與 explanation 文法解析一律使用台灣繁體中文。",
-      "3. 所有題目與選項中的日文漢字請用 {漢字|かな} 標註振假名（例如：{電車|でんしゃ}），但 audioText 必須為純日文假名或漢字（不可含 {} 與 | 符號）。",
-      "4. choice 格式：{ \"type\": \"choice\", \"prompt\": \"...\", \"jpSentence\": \"...\", \"audioText\": \"...\", \"options\": [4個選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
-      "5. listening 格式：{ \"type\": \"listening\", \"prompt\": \"...\", \"audioText\": \"純日文句子\", \"phoneticHint\": \"羅馬拼音\", \"options\": [4個中文意思選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
-      "6. builder 格式：{ \"type\": \"builder\", \"prompt\": \"重組句子：...\", \"tiles\": [包含正確碎片與1個干擾碎片並打亂順序], \"answerTiles\": [正確順序詞彙陣列], \"audioText\": \"...\", \"explanation\": \"...\" }",
-      "請確保每個題目僅有一個明確正解，且 builder 的 tiles 必定包含 answerTiles 的全部詞彙。"
+      "1. 混合 \"choice\"、\"builder\"、\"listening\"；說明與 explanation 用台灣繁體中文且精簡扼要（1 句重點、45 字以內）。",
+      "2. 日文漢字標註 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
+      "3. choice：{ \"type\":\"choice\",\"prompt\",\"jpSentence\",\"audioText\",\"options\":[4],\"answer\":0..3,\"explanation\" }",
+      "4. listening：{ \"type\":\"listening\",\"prompt\",\"audioText\",\"phoneticHint\",\"options\":[4],\"answer\":0..3,\"explanation\" }",
+      "5. builder：{ \"type\":\"builder\",\"prompt\",\"tiles\":[含answerTiles與1干擾],\"answerTiles\":[正解順序],\"audioText\",\"explanation\" }"
     ].join("\n");
 
     const parsed = await callAiJson(prompt);
@@ -476,29 +519,19 @@ LearnJP.AiGenerator = (function () {
 
     rawList.forEach(function (item, idx) {
       const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-" + stamp + "-" + idx);
-      if (norm) valid.push(norm);
+      if (norm) {
+        norm._origin = "ai";
+        valid.push(norm);
+      }
     });
 
     if (!valid.length) {
       throw new Error("AI 產生的題目格式驗證未通過，請再試一次或更換主題。");
     }
-
-    const bank = loadBank();
-    bank.questions[level] = valid.concat(bank.questions[level]).slice(0, 80);
-    saveBank(bank);
-
-    const mergePack = { questions: {} };
-    mergePack.questions[level] = valid;
-    LearnJP.CloudSync.mergePackIntoMemory(mergePack, "ai");
-
     return valid;
   }
 
-  async function generateFlashcards(opts) {
-    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
-    const topic = String((opts && opts.topic) || "該程度高頻實用單字").trim();
-    const count = Math.min(12, Math.max(4, Number((opts && opts.count) || 8)));
-
+  async function _fetchValidFlashcards(level, topic, count) {
     const existingWords = [];
     if (LearnJP.CourseData && Array.isArray(LearnJP.CourseData.flashcards)) {
       LearnJP.CourseData.flashcards.forEach(function (fc) {
@@ -509,15 +542,15 @@ LearnJP.AiGenerator = (function () {
       });
     }
     const avoidClause = existingWords.length
-      ? "請務必避開以下已存在字庫的單字，產生全新不重複的單字：" + existingWords.slice(-65).join("、") + "。"
+      ? "避開已存在單字：" + existingWords.slice(-35).join("、") + "。"
       : "";
 
     const prompt = [
-      "你是專業的繁體中文日語教師，請針對主題「" + topic + "」與程度「" + LEVEL_GUIDE[level] + "」精選 " + count + " 個實用單字閃卡。",
+      "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 張單字閃卡。",
       avoidClause,
-      "請回傳一個 JSON 物件：{ \"flashcards\": [ ... ] }。",
-      "每張閃卡格式：{ \"word\": \"{漢字|かな}或假名\", \"reading\": \"平假名讀音\", \"pitch\": \"如 ⓪ 或 ①\", \"pos\": \"詞性\", \"meaning\": \"台灣繁體中文意思\", \"exampleJp\": \"含 {漢字|かな} 標註的日文例句\", \"exampleZh\": \"例句繁中翻譯\" }。"
-    ].join("\n");
+      "回傳 JSON：{ \"flashcards\": [ ... ] }。",
+      "格式：{ \"word\":\"{漢字|かな}或假名\",\"reading\":\"平假名\",\"pitch\":\"⓪或①\",\"pos\":\"詞性\",\"meaning\":\"繁中意思\",\"exampleJp\":\"簡短日文例句含{漢字|かな}\",\"exampleZh\":\"繁中翻譯\" }。"
+    ].filter(Boolean).join("\n");
 
     const parsed = await callAiJson(prompt);
     const rawList = Array.isArray(parsed && parsed.flashcards) ? parsed.flashcards : Array.isArray(parsed) ? parsed : [];
@@ -535,41 +568,25 @@ LearnJP.AiGenerator = (function () {
     if (!valid.length) {
       throw new Error("AI 產生的閃卡格式無效，請再試一次。");
     }
-
-    const bank = loadBank();
-    bank.flashcards = bank.flashcards.concat(valid).slice(-120);
-    saveBank(bank);
-
-    LearnJP.CloudSync.mergePackIntoMemory({ flashcards: valid }, "ai", { appendFlashcards: true });
     return valid;
   }
 
-  async function generateUnitQuestions(opts) {
-    const unit = opts && opts.unit;
-    if (!unit) throw new Error("找不到指定課程單元。");
+  async function _fetchValidUnitQuestions(unit, count) {
     const level = LEVELS.indexOf(unit.level) !== -1 ? unit.level : "beginner";
-    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
-
     const grammarText = (unit.grammarNotes || [])
-      .map(function (g) { return g.pattern + "（" + g.explain + "）"; })
-      .join("；");
+      .map(function (g) { return g.pattern; })
+      .join("、");
     const existingPrompts = (unit.questions || [])
-      .slice(-12)
+      .slice(-8)
       .map(function (q) { return q.prompt; })
       .join(" / ");
 
     const prompt = [
-      "你是專業的繁體中文日語教師，請為課程單元「" + unit.title + "」（副標：" + unit.subtitle + "）與程度「" + LEVEL_GUIDE[level] + "」設計 " + count + " 道全新的互動練習題。",
-      grammarText ? "本單元核心文法：" + grammarText : "",
-      existingPrompts ? "請設計與以下現有題目不重複的新情境：" + existingPrompts : "",
-      "請回傳一個 JSON 物件：{ \"questions\": [ ... ] }。",
-      "規則：",
-      "1. 題型需混合 \"choice\"（單選題）、\"builder\"（句子重組）與 \"listening\"（聽力理解）。",
-      "2. 題幹與 explanation 文法解析一律使用台灣繁體中文。",
-      "3. 題目與選項日文漢字請用 {漢字|かな} 標註振假名，但 audioText 必須為純日文假名或漢字（不可含 {} 與 |）。",
-      "4. choice 格式：{ \"type\": \"choice\", \"prompt\": \"...\", \"jpSentence\": \"...\", \"audioText\": \"...\", \"options\": [4個選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
-      "5. listening 格式：{ \"type\": \"listening\", \"prompt\": \"...\", \"audioText\": \"純日文句子\", \"phoneticHint\": \"羅馬拼音\", \"options\": [4個中文意思選項], \"answer\": 0到3整數, \"explanation\": \"...\" }",
-      "6. builder 格式：{ \"type\": \"builder\", \"prompt\": \"重組句子：...\", \"tiles\": [包含正確碎片與1個干擾碎片並打亂順序], \"answerTiles\": [正確順序詞彙陣列], \"audioText\": \"...\", \"explanation\": \"...\" }"
+      "你是台灣繁體中文日語教師，為單元「" + unit.title + "」（" + unit.subtitle + "，" + LEVEL_GUIDE[level] + "）快速出 " + count + " 題。",
+      grammarText ? "核心文法：" + grammarText : "",
+      existingPrompts ? "避免重複：" + existingPrompts : "",
+      "回傳 JSON：{ \"questions\": [ ... ] }。",
+      "規則：混合 choice、builder、listening；explanation 精簡扼要（1 句重點、45 字以內）；漢字標註 {漢字|かな}，audioText 純假名或漢字。"
     ].filter(Boolean).join("\n");
 
     const parsed = await callAiJson(prompt);
@@ -588,7 +605,29 @@ LearnJP.AiGenerator = (function () {
     if (!valid.length) {
       throw new Error("AI 產生的單元題目格式未通過驗證，請再試一次。");
     }
+    return valid;
+  }
 
+  // ==================== Commit Helpers ====================
+  function commitLevelQuestions(level, valid) {
+    const bank = loadBank();
+    bank.questions[level] = valid.concat(bank.questions[level]).slice(0, 80);
+    saveBank(bank);
+
+    const mergePack = { questions: {} };
+    mergePack.questions[level] = valid;
+    LearnJP.CloudSync.mergePackIntoMemory(mergePack, "ai");
+  }
+
+  function commitFlashcards(valid) {
+    const bank = loadBank();
+    bank.flashcards = bank.flashcards.concat(valid).slice(-120);
+    saveBank(bank);
+
+    LearnJP.CloudSync.mergePackIntoMemory({ flashcards: valid }, "ai", { appendFlashcards: true });
+  }
+
+  function commitUnitQuestions(unit, valid) {
     unit.questions = (unit.questions || []).concat(valid);
     if (unit._isAiUnit) {
       const aiUnits = loadAiUnits();
@@ -602,6 +641,139 @@ LearnJP.AiGenerator = (function () {
       map[unit.id] = (Array.isArray(map[unit.id]) ? map[unit.id] : []).concat(valid).slice(-40);
       saveUnitQuestionsMap(map);
     }
+  }
+
+  // ==================== Prefetch Buffer (1-Ahead Background Warm-up) ====================
+  function hasPrefetchedFlashcards(level) {
+    const lvl = LEVELS.indexOf(level) !== -1 ? level : "beginner";
+    return Boolean(prefetchCache.flashcards[lvl] && prefetchCache.flashcards[lvl].length);
+  }
+
+  function hasPrefetchedQuiz(unitId, level) {
+    if (unitId) {
+      return Boolean(prefetchCache.unitQuestions[unitId] && prefetchCache.unitQuestions[unitId].length);
+    }
+    const lvl = LEVELS.indexOf(level) !== -1 ? level : "beginner";
+    return Boolean(prefetchCache.levelQuestions[lvl] && prefetchCache.levelQuestions[lvl].length);
+  }
+
+  function _injectPrefetchForTest(level, cards) {
+    const lvl = LEVELS.indexOf(level) !== -1 ? level : "beginner";
+    prefetchCache.flashcards[lvl] = Array.isArray(cards) ? cards : [];
+  }
+
+  function prefetchFlashcards(level) {
+    const lvl = LEVELS.indexOf(level) !== -1 ? level : "beginner";
+    const key = "fc:" + lvl;
+    if (
+      !hasApiKey() ||
+      window.location.search.indexOf("selftest=1") !== -1 ||
+      hasPrefetchedFlashcards(lvl) ||
+      prefetchCache.inFlight[key]
+    ) {
+      return;
+    }
+    prefetchCache.inFlight[key] = true;
+    const topic =
+      (LearnJP.CourseData && LearnJP.CourseData.levels[lvl] ? LearnJP.CourseData.levels[lvl].shortName : lvl) +
+      " 實用高頻單字";
+
+    _fetchValidFlashcards(lvl, topic, 6)
+      .then(function (valid) {
+        prefetchCache.flashcards[lvl] = valid;
+        if (LearnJP.App && typeof LearnJP.App.onPrefetchReady === "function") {
+          LearnJP.App.onPrefetchReady();
+        }
+      })
+      .catch(function () {
+        // fail silently during background warm-up
+      })
+      .finally(function () {
+        delete prefetchCache.inFlight[key];
+      });
+  }
+
+  function prefetchQuizFollowup(opts) {
+    const unit = opts && opts.unit;
+    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
+    const topic = String((opts && opts.topic) || "日常實用與綜合挑戰").trim();
+    const key = unit ? "uq:" + unit.id : "lq:" + level;
+
+    if (
+      !hasApiKey() ||
+      window.location.search.indexOf("selftest=1") !== -1 ||
+      hasPrefetchedQuiz(unit ? unit.id : null, level) ||
+      prefetchCache.inFlight[key]
+    ) {
+      return;
+    }
+
+    prefetchCache.inFlight[key] = true;
+    const p = unit ? _fetchValidUnitQuestions(unit, 5) : _fetchValidLevelQuestions(level, topic, 5);
+    p.then(function (valid) {
+      if (unit) prefetchCache.unitQuestions[unit.id] = valid;
+      else prefetchCache.levelQuestions[level] = valid;
+      if (LearnJP.App && typeof LearnJP.App.onPrefetchReady === "function") {
+        LearnJP.App.onPrefetchReady();
+      }
+    })
+      .catch(function () {
+        // fail silently during background warm-up
+      })
+      .finally(function () {
+        delete prefetchCache.inFlight[key];
+      });
+  }
+
+  // ==================== Public Generation APIs ====================
+  async function generateQuestions(opts) {
+    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
+    const topic = String((opts && opts.topic) || "日常實用與綜合挑戰").trim();
+    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
+
+    if (!(opts && opts.forceFresh) && !(opts && opts.customTopic) && hasPrefetchedQuiz(null, level)) {
+      const cached = prefetchCache.levelQuestions[level];
+      delete prefetchCache.levelQuestions[level];
+      commitLevelQuestions(level, cached);
+      return cached;
+    }
+
+    const valid = await _fetchValidLevelQuestions(level, topic, count);
+    commitLevelQuestions(level, valid);
+    return valid;
+  }
+
+  async function generateFlashcards(opts) {
+    const level = LEVELS.indexOf(opts && opts.level) !== -1 ? opts.level : "beginner";
+    const topic = String((opts && opts.topic) || "該程度高頻實用單字").trim();
+    const count = Math.min(12, Math.max(4, Number((opts && opts.count) || 6)));
+
+    if (!(opts && opts.forceFresh) && hasPrefetchedFlashcards(level)) {
+      const cached = prefetchCache.flashcards[level];
+      delete prefetchCache.flashcards[level];
+      commitFlashcards(cached);
+      return cached;
+    }
+
+    const valid = await _fetchValidFlashcards(level, topic, count);
+    commitFlashcards(valid);
+    return valid;
+  }
+
+  async function generateUnitQuestions(opts) {
+    const unit = opts && opts.unit;
+    if (!unit) throw new Error("找不到指定課程單元。");
+    const count = Math.min(8, Math.max(3, Number((opts && opts.count) || 5)));
+
+    if (!(opts && opts.forceFresh) && hasPrefetchedQuiz(unit.id, unit.level)) {
+      const cached = prefetchCache.unitQuestions[unit.id];
+      delete prefetchCache.unitQuestions[unit.id];
+      commitUnitQuestions(unit, cached);
+      return cached;
+    }
+
+    const valid = await _fetchValidUnitQuestions(unit, count);
+    commitUnitQuestions(unit, valid);
     return valid;
   }
 
@@ -611,18 +783,10 @@ LearnJP.AiGenerator = (function () {
     const existingTitles = existingUnits.map(function (u) { return u.title; }).join("、");
 
     const prompt = [
-      "你是專業的繁體中文日語課程設計師，請為「" + LEVEL_GUIDE[level] + "」設計 1 個全新的實戰學習單元。",
-      existingTitles ? "請避開以下已存在的單元主題，挑選新的生活或職場實用主題：" + existingTitles : "",
-      "請回傳一個 JSON 物件，格式如下：",
-      "{",
-      "  \"icon\": \"單一適合的 emoji\",",
-      "  \"title\": \"簡潔單元標題（繁體中文）\",",
-      "  \"subtitle\": \"2-3個核心句型或主題關鍵字\",",
-      "  \"grammarNotes\": [ { \"pattern\": \"句型\", \"explain\": \"繁中解析\", \"example\": \"含{漢字|かな}的日文例句。（中文翻譯）\" } ],",
-      "  \"vocabPreview\": [ { \"jp\": \"{漢字|かな}\", \"romaji\": \"romaji\", \"meaning\": \"繁中意思\" } ],",
-      "  \"questions\": [ 5 道混合 choice / builder / listening 的測驗題 ]",
-      "}",
-      "注意：grammarNotes 2-3 個、vocabPreview 4 個、questions 至少 5 個（格式皆須符合 choice/listening 4選項+answer 0..3，builder 須含完整 answerTiles）。"
+      "你是台灣繁體中文日語課程設計師，為「" + LEVEL_GUIDE[level] + "」快速設計 1 個新實戰單元。",
+      existingTitles ? "避開已有單元：" + existingTitles : "",
+      "回傳 JSON：{ \"icon\":\"emoji\",\"title\":\"繁中標題\",\"subtitle\":\"2-3關鍵句型\",\"grammarNotes\":[{\"pattern\",\"explain\",\"example\"}],\"vocabPreview\":[{\"jp\",\"romaji\",\"meaning\"}],\"questions\":[5題混合choice/builder/listening] }。",
+      "注意：grammarNotes 2個、vocabPreview 4個、questions 5個，explanation 精簡扼要（1 句、45字內），漢字用 {漢字|かな}，audioText 為純假名或漢字。"
     ].filter(Boolean).join("\n");
 
     const parsed = await callAiJson(prompt);
@@ -713,6 +877,8 @@ LearnJP.AiGenerator = (function () {
     init: init,
     sanitizeKey: sanitizeKey,
     _extractCandidateJson: _extractCandidateJson,
+    _buildGenerationConfig: _buildGenerationConfig,
+    _injectPrefetchForTest: _injectPrefetchForTest,
     hasApiKey: hasApiKey,
     setApiKey: setApiKey,
     clearApiKey: clearApiKey,
@@ -721,6 +887,10 @@ LearnJP.AiGenerator = (function () {
     testConnection: testConnection,
     getStats: getStats,
     clearAiBank: clearAiBank,
+    hasPrefetchedFlashcards: hasPrefetchedFlashcards,
+    hasPrefetchedQuiz: hasPrefetchedQuiz,
+    prefetchFlashcards: prefetchFlashcards,
+    prefetchQuizFollowup: prefetchQuizFollowup,
     generateQuestions: generateQuestions,
     generateFlashcards: generateFlashcards,
     generateUnitQuestions: generateUnitQuestions,
