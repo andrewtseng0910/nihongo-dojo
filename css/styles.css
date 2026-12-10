@@ -2391,39 +2391,58 @@ ruby rt {
     z-index: 50;
     width: 100%;
     flex-direction: row;
-    justify-content: space-between;
-    overflow-x: auto;
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    /* Fit all 9 items in one row: no horizontal scrolling on phones. */
+    justify-content: stretch;
+    gap: 0;
+    overflow-x: hidden;
+    padding: 4px 2px calc(4px + env(safe-area-inset-bottom, 0px));
     border-right: none;
     border-top: 1px solid var(--border);
     box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
   }
   .nav-item {
-    flex: 1 0 auto;
-    min-width: 50px;
+    /* Equal-width items that shrink to fit the screen instead of
+       forcing a wide horizontally-scrollable bar. */
+    flex: 1 1 0;
+    min-width: 0;
     flex-direction: column;
-    gap: 2px;
-    padding: 5px 2px;
-    font-size: 0.62rem;
+    gap: 1px;
+    padding: 4px 0;
+    font-size: 0.58rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
     text-align: center;
     justify-content: center;
     position: relative;
   }
   .nav-icon {
-    font-size: 1.05rem;
+    font-size: 1rem;
+    width: auto;
   }
   .nav-badge {
     position: absolute;
-    top: 2px;
-    right: 6px;
+    top: 0;
+    right: 1px;
     margin-left: 0;
-    padding: 1px 4px;
-    font-size: 0.62rem;
+    padding: 0 3px;
+    font-size: 0.55rem;
   }
   .nav-footer-note {
     display: none;
   }
   .main-content {
     padding: 18px 14px 36px;
+  }
+}
+
+/* Very narrow phones (<=380px): shrink the bottom-bar labels a little
+   more so all 9 items still fit in one row without scrolling. */
+@media (max-width: 380px) {
+  .nav-item {
+    font-size: 0.52rem;
+  }
+  .nav-icon {
+    font-size: 0.95rem;
   }
 }
