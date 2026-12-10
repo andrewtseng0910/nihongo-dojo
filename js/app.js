@@ -2679,7 +2679,21 @@ LearnJP.App = (function () {
           LearnJP.escapeHtml(ui.ttsDiag.text) +
           "</div>"
         : "") +
-      '<p style="margin:0;font-size:0.82rem;color:var(--text-muted)">若顯示沒有日文語音：Android 請到「設定 > 系統 > 語言 > 文字轉語音」，選擇 Google 文字轉語音並安裝日文語音；iPhone 請確認系統已加入日文語音。建議使用 Chrome 或 Edge 開啟。</p>' +
+      (function () {
+        var log = LearnJP.Audio && typeof LearnJP.Audio.getTtsLog === "function" ? LearnJP.Audio.getTtsLog() : [];
+        if (!log.length) return '<p style="margin:12px 0 0;font-size:0.82rem;color:var(--text-muted)">朗讀紀錄：尚無。先去題目按一次播放，再回來看這裡。</p>';
+        return '<div style="margin-top:12px;font-size:0.82rem;line-height:1.7">' +
+          "<strong>最近朗讀紀錄：</strong><br>" +
+          log.slice(-5).reverse().map(function (e) {
+            var t = "";
+            try { t = new Date(e.at).toLocaleTimeString("zh-TW", { hour12: false }); } catch (err) { t = ""; }
+            var state = e.started ? "✅ 已出聲" : "❌ 未出聲" + (e.error ? "（" + e.error + "）" : "");
+            var stuck = (e.wasSpeaking || e.wasPending) ? " · 播放前有卡住的語音" : "";
+            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck);
+          }).join("<br>") +
+          "</div>";
+      })() +
+      '<p style="margin:12px 0 0;font-size:0.82rem;color:var(--text-muted)">若顯示沒有日文語音：Android 請到「設定 > 系統 > 語言 > 文字轉語音」，選擇 Google 文字轉語音並安裝日文語音；iPhone 請確認系統已加入日文語音。建議使用 Chrome 或 Edge 開啟。</p>' +
       "</section>" +
       // Section 3: Cross-device Progress Sync Code & Backup
       '<section class="card col-12">' +
@@ -3867,6 +3881,12 @@ LearnJP.App = (function () {
         qz.autoSpokenIndex = qz.index;
         setTimeout(function () {
           if (ui.quiz && ui.quiz.index === qz.index && !ui.quiz.finished) {
+            // Only auto-play after a real gesture has unlocked TTS. Before
+            // that, Android Chrome queues the utterance and it stays stuck
+            // pending forever, which then also silences later manual plays.
+            if (LearnJP.Audio && typeof LearnJP.Audio.isTtsUnlocked === "function" && !LearnJP.Audio.isTtsUnlocked()) {
+              return;
+            }
             // Auto-play can be silently blocked without a user gesture on
             // Android Chrome. If it never starts, tell the user to tap play
             // (a tap is a gesture, so manual playback works).
@@ -6394,6 +6414,13 @@ LearnJP.runSelfTest = function () {
       LearnJP.Storage.incrementDailyMetric = origIncrement;
     }
     LearnJP.Audio.unlockTts();
+
+    // 17. TTS unlock flag + speak log: unlock flips the flag, speak() logs.
+    assert(LearnJP.Audio.isTtsUnlocked() === true, "isTtsUnlocked() must be true after unlockTts()");
+    const logBefore = LearnJP.Audio.getTtsLog().length;
+    LearnJP.Audio.speak("テスト");
+    assert(LearnJP.Audio.getTtsLog().length === logBefore + 1, "speak() must append one entry to the TTS log");
+    assert(Array.isArray(LearnJP.Audio.getTtsLog()), "getTtsLog() must return an array");
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");

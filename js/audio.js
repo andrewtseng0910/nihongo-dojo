@@ -3,6 +3,20 @@ window.LearnJP = window.LearnJP || {};
 LearnJP.Audio = (function () {
   let audioCtx = null;
   let lastTtsError = null;
+  let ttsUnlocked = false;
+  // Last speak attempts, for the on-device TTS diagnostics card:
+  // {at, text, wasSpeaking, wasPending, started, error}
+  const ttsLog = [];
+  function logTts(entry) {
+    ttsLog.push(entry);
+    if (ttsLog.length > 20) ttsLog.shift();
+  }
+  function getTtsLog() {
+    return ttsLog.slice();
+  }
+  function isTtsUnlocked() {
+    return ttsUnlocked;
+  }
 
   function getVoicesSafe() {
     try {
@@ -89,6 +103,7 @@ LearnJP.Audio = (function () {
   // Unlock TTS after a real user gesture: Android Chrome can silently
   // drop speechSynthesis.speak() calls made before any interaction.
   function unlockTts() {
+    ttsUnlocked = true;
     try {
       getVoicesSafe();
       if (window.speechSynthesis && typeof window.speechSynthesis.resume === "function") {
@@ -145,6 +160,7 @@ LearnJP.Audio = (function () {
       if (typeof window.speechSynthesis === "undefined" || typeof window.SpeechSynthesisUtterance === "undefined") {
         lastTtsError = "unsupported";
         reportResult({ started: false, error: "unsupported" });
+        logTts({ at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: false, wasPending: false, started: false, error: "unsupported" });
         return { supported: false, hasJaVoice: false, reason: "unsupported" };
       }
       if (typeof window.speechSynthesis.resume === "function") {
@@ -152,41 +168,65 @@ LearnJP.Audio = (function () {
           window.speechSynthesis.resume();
         } catch (e) {}
       }
-      // Only cancel when something is actually playing/queued: an
-      // unconditional cancel() right before speak() can silence the new
-      // utterance on some Android Chrome builds.
+      // Was an earlier utterance stuck in the queue? A blocked auto-play
+      // can leave one pending forever on Android Chrome, and a speak()
+      // issued in the same tick as cancel() gets dropped with it.
+      let wasSpeaking = false;
+      let wasPending = false;
       try {
-        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        wasSpeaking = Boolean(window.speechSynthesis.speaking);
+        wasPending = Boolean(window.speechSynthesis.pending);
+        if (wasSpeaking || wasPending) {
           window.speechSynthesis.cancel();
         }
       } catch (e) {}
-      const utter = new window.SpeechSynthesisUtterance(cleanText);
-      utter.lang = "ja-JP";
-      utter.rate = useSlow ? 0.72 : 1.0;
-      const jaVoice = findJapaneseVoice();
-      if (jaVoice) {
-        utter.voice = jaVoice;
-      }
-      lastTtsError = null;
-      utter.onstart = function () {
-        lastTtsError = null;
-        reportResult({ started: true });
+      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "" };
+      logTts(logEntry);
+      const doSpeak = function () {
+        try {
+          const utter = new window.SpeechSynthesisUtterance(cleanText);
+          utter.lang = "ja-JP";
+          utter.rate = useSlow ? 0.72 : 1.0;
+          const jaVoice = findJapaneseVoice();
+          if (jaVoice) {
+            utter.voice = jaVoice;
+          }
+          lastTtsError = null;
+          utter.onstart = function () {
+            lastTtsError = null;
+            logEntry.started = true;
+            reportResult({ started: true });
+          };
+          utter.onerror = function (ev) {
+            lastTtsError = (ev && ev.error) || "speech-error";
+            logEntry.error = lastTtsError;
+            reportResult({ started: false, error: lastTtsError });
+          };
+          window.speechSynthesis.speak(utter);
+          // If nothing starts within 1200ms (e.g. auto-play blocked without
+          // a user gesture), report it so the caller can tell the user to tap play.
+          if (typeof onResult === "function") {
+            setTimeout(function () {
+              if (!logEntry.started) logEntry.error = logEntry.error || "not-started";
+              reportResult({ started: false, error: "not-started" });
+            }, 1200);
+          }
+        } catch (e) {
+          lastTtsError = (e && e.message) || "speak-failed";
+          logEntry.error = lastTtsError;
+          reportResult({ started: false, error: lastTtsError });
+        }
       };
-      utter.onerror = function (ev) {
-        lastTtsError = (ev && ev.error) || "speech-error";
-        reportResult({ started: false, error: lastTtsError });
-      };
-      window.speechSynthesis.speak(utter);
-      // If nothing starts within 900ms (e.g. auto-play blocked without a
-      // user gesture), report it so the caller can tell the user to tap play.
-      if (typeof onResult === "function") {
-        setTimeout(function () {
-          reportResult({ started: false, error: "not-started" });
-        }, 900);
+      if (wasSpeaking || wasPending) {
+        // Let the cancel finish first; speaking in the same tick is dropped
+        // on some Android Chrome builds.
+        setTimeout(doSpeak, 150);
+      } else {
+        doSpeak();
       }
       // Still attempt to speak without a Japanese voice: a default voice
       // may still produce sound. Callers must check hasJaVoice/reason.
-      return { supported: true, hasJaVoice: Boolean(jaVoice), reason: jaVoice ? "ok" : "no-ja-voice" };
+      return { supported: true, hasJaVoice: Boolean(findJapaneseVoice()), reason: findJapaneseVoice() ? "ok" : "no-ja-voice" };
     } catch (e) {
       lastTtsError = (e && e.message) || "speak-failed";
       reportResult({ started: false, error: lastTtsError });
@@ -468,6 +508,8 @@ LearnJP.Audio = (function () {
     getTtsStatus: getTtsStatus,
     checkTts: checkTts,
     unlockTts: unlockTts,
+    isTtsUnlocked: isTtsUnlocked,
+    getTtsLog: getTtsLog,
     get lastTtsError() {
       return lastTtsError;
     },
