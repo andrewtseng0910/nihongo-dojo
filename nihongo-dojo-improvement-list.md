@@ -196,3 +196,15 @@
 - [ ] P2-2 PWA：PNG 圖示、安裝流程、提醒
 - [ ] P2-3 工程：拆模組、題庫檢查、GitHub Actions 檢查
 - [ ] README 更新：新功能、如何測試、已知限制
+
+---
+
+## 📍 目前交接進度（跨裝置接續開發備忘）
+
+- **更新時間**：2026-12-10
+- **已完成項目**：`P0-1`（SM-2/Leitner SRS）、`P0-2`（N5 100 漢字專區）、`P0-3`（N5 32 題計時模擬考與弱點報告）、`P1-1`（`ja-JP` 口說跟讀與不支援降級打字＋填空打字產出題）
+- **新增檔案**：`js/data-kanji.js`、`js/data-mock-n5.js`
+- **Service Worker 快取版本**：`sw.js` 目前為 `nihongo-dojo-v10`
+- **自動化驗證方式**：以無頭 Chrome 開啟 `index.html?selftest=1`，目前內建 **14 組自動化測試**（均須顯示 `data-selftest="PASSED"` / `ALL_SELFTESTS_PASSED` 且零 JS 錯誤）
+- **下一步待辦**：從 **`P1-2. 聽力升級：真人錄音優先，TTS 為備援`** 開始（可沿用 `js/audio.js` 已建立的 `playTrack()` 與 `js/data-mock-n5.js` 的 `audioTracks` 分離音檔結構）
+- **其他待修筆記**：在處理 `P1-3 AI 出題品管` 時（或提前單獨修正），一併補強 `js/ai-generator.js` 的 `generateCourseUnit`（補齊題目欄位 Schema、提高 `maxOutputTokens`、`tryGeminiModel` JSON 解析容錯與 `openLessonPreview` 空值防護）
