@@ -124,9 +124,11 @@ LearnJP.Audio = (function () {
   }
 
   // onResult (optional 4th arg) is called once with {started:boolean, error?}:
-  // onstart -> started:true; all voices tried / 3000ms without onstart ->
+  // onstart -> started:true; all voices tried / 6000ms without onstart ->
   // started:false. Callers use it to detect a silently-blocked auto-play.
-  function speak(jpText, slowOverride, skipMetric, onResult) {
+  // source (optional 5th arg) records where the speak came from:
+  // 'auto' (timer auto-play), 'manual' (user tapped play), 'test' (TTS check).
+  function speak(jpText, slowOverride, skipMetric, onResult, source) {
     const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
     if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
 
@@ -189,7 +191,7 @@ LearnJP.Audio = (function () {
           window.speechSynthesis.cancel();
         }
       } catch (e) {}
-      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "", fallback: "" };
+      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "", fallback: "", source: source || "" };
       logTts(logEntry);
       // Last resort when every voice fails: play the sentence as a real
       // audio file from Google Translate TTS. This is what finally
@@ -232,9 +234,13 @@ LearnJP.Audio = (function () {
           };
           const playPromise = el.play();
           if (playPromise && typeof playPromise.catch === "function") {
-            playPromise.catch(function () {
+            playPromise.catch(function (playErr) {
               fallbackPending = false;
-              logEntry.fallback = "網路語音被瀏覽器擋住";
+              // Record the real reason: NotAllowedError = autoplay blocked
+              // (no recent user gesture); NotSupportedError = the audio
+              // itself could not be loaded/decoded.
+              const playErrName = playErr && playErr.name ? playErr.name : "play-failed";
+              logEntry.fallback = "網路語音被擋住（" + playErrName + "）";
               reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
             });
           }
@@ -354,7 +360,7 @@ LearnJP.Audio = (function () {
 
   let activeAudioEl = null;
 
-  function playTrack(track, slowOverride, skipMetric) {
+  function playTrack(track, slowOverride, skipMetric, source) {
     if (!track) return { mode: "none", supported: false, reason: "unsupported" };
     if (activeAudioEl) {
       try {
@@ -375,7 +381,7 @@ LearnJP.Audio = (function () {
         const playPromise = el.play();
         if (playPromise && typeof playPromise.catch === "function") {
           playPromise.catch(function () {
-            if (track.ttsText) speak(track.ttsText, slowOverride, true);
+            if (track.ttsText) speak(track.ttsText, slowOverride, true, undefined, source);
           });
         }
         if (!skipMetric && LearnJP.Storage) {
@@ -389,7 +395,7 @@ LearnJP.Audio = (function () {
         // fallback to TTS below
       }
     }
-    const ttsRes = speak(track.ttsText || "", slowOverride, skipMetric);
+    const ttsRes = speak(track.ttsText || "", slowOverride, skipMetric, undefined, source);
     return { mode: "tts", supported: ttsRes.supported, hasJaVoice: ttsRes.hasJaVoice, reason: ttsRes.reason };
   }
 

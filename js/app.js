@@ -2691,7 +2691,8 @@ LearnJP.App = (function () {
             var stuck = (e.wasSpeaking || e.wasPending) ? " · 播放前有卡住的語音" : "";
             var voice = e.voice ? " · 語音：" + e.voice : "";
             var fb = e.fallback ? " · " + e.fallback : "";
-            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck + voice + fb);
+            var src = e.source === "auto" ? " · 自動播放" : e.source === "manual" ? " · 手動播放" : e.source === "test" ? " · 語音檢查" : "";
+            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck + voice + fb + src);
           }).join("<br>") +
           "</div>";
       })() +
@@ -3896,7 +3897,7 @@ LearnJP.App = (function () {
               if (res && !res.started && ui.quiz && ui.quiz.index === qz.index && !ui.quiz.finished) {
                 showToast("🔇 自動播放沒出聲，請點一下「🔊 播放 / 重聽日語」來聽題目。");
               }
-            });
+            }, "auto");
           }
         }, 120);
       }
@@ -4329,7 +4330,7 @@ LearnJP.App = (function () {
       const speakBtn = e.target.closest("[data-speak]");
       if (speakBtn) {
         e.stopPropagation();
-        handleSpeakResult(LearnJP.Audio.speak(speakBtn.getAttribute("data-speak")));
+        handleSpeakResult(LearnJP.Audio.speak(speakBtn.getAttribute("data-speak"), undefined, undefined, undefined, "manual"));
         updateHeader();
         return;
       }
@@ -4433,7 +4434,7 @@ LearnJP.App = (function () {
           if (track) {
             // Play first: only count the play when sound could actually start.
             // A silent failed play must not consume one of the 2 allowed plays.
-            const playRes = LearnJP.Audio.playTrack(track);
+            const playRes = LearnJP.Audio.playTrack(track, undefined, undefined, "manual");
             if (!playRes || !playRes.supported) {
               showToast("⚠️ 此瀏覽器不支援語音朗讀，請改用 Chrome 或 Edge 開啟。本次不計入播放次數。");
               updateHeader();
@@ -4451,7 +4452,7 @@ LearnJP.App = (function () {
           const tid = actionEl.getAttribute("data-track-id");
           const track = LearnJP.MockExamData && LearnJP.MockExamData.audioTracks && LearnJP.MockExamData.audioTracks[tid];
           if (track) {
-            LearnJP.Audio.playTrack(track);
+            LearnJP.Audio.playTrack(track, undefined, undefined, "manual");
             updateHeader();
           }
           return;
@@ -4960,7 +4961,7 @@ LearnJP.App = (function () {
           return;
         }
         if (act === "test-tts-speak") {
-          handleSpeakResult(LearnJP.Audio.speak("おはようございます。きょうもげんきですね。", undefined, true));
+          handleSpeakResult(LearnJP.Audio.speak("おはようございます。きょうもげんきですね。", undefined, true, undefined, "test"));
           return;
         }
         if (act === "sync-cloud-now" && LearnJP.CloudSync) {
@@ -5221,7 +5222,7 @@ LearnJP.App = (function () {
         }
         if (act === "shadow-speak-slow") {
           const txt = actionEl.getAttribute("data-text");
-          if (txt) LearnJP.Audio.speak(txt, true);
+          if (txt) LearnJP.Audio.speak(txt, true, undefined, undefined, "manual");
           updateHeader();
           return;
         }
@@ -6524,7 +6525,7 @@ LearnJP.runSelfTest = async function () {
       Object.defineProperty(window, "Audio", { value: FakeAudio, configurable: true });
       LearnJP.Audio.speak("つぎのえきでおります。", undefined, true, function (r) {
         fallbackResult = r;
-      });
+      }, "test");
       // The voice retry (120ms) and the audio fallback are asynchronous,
       // so wait for the chain to finish before asserting.
       await new Promise(function (resolve) {
@@ -6535,6 +6536,7 @@ LearnJP.runSelfTest = async function () {
       assert(fallbackResult && fallbackResult.started === true, "audio fallback playing must report started:true");
       const fbLog2 = LearnJP.Audio.getTtsLog()[LearnJP.Audio.getTtsLog().length - 1];
       assert(fbLog2 && fbLog2.started === true && fbLog2.fallback === "已改用網路語音", "audio fallback must be logged as started with fallback note");
+      assert(fbLog2.source === "test", "audio fallback log must record its source");
     } finally {
       LearnJP.Audio.cancelPendingTts();
       if (origSSDesc3) {
