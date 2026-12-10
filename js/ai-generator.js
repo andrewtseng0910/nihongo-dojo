@@ -9,14 +9,19 @@ LearnJP.AiGenerator = (function () {
   const LEVELS = ["beginner", "intermediate", "advanced"];
 
   const DEFAULT_MODELS = [
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
     "gemini-flash-latest",
-    "gemini-2.5-flash"
+    "gemini-2.0-flash"
   ];
+
+  const QUESTION_SCHEMA_SPEC = [
+    "3. choice：{ \"type\":\"choice\",\"prompt\":\"繁中題幹\",\"jpSentence\":\"日文句含{漢字|かな}\",\"audioText\":\"純日文無{}與|\",\"options\":[\"選項A\",\"選項B\",\"選項C\",\"選項D\"],\"answer\":0,\"explanation\":\"1句繁中解析\" }",
+    "4. listening：{ \"type\":\"listening\",\"prompt\":\"繁中題幹\",\"audioText\":\"純日文聽力句(必填、不可含{}或|)\",\"phoneticHint\":\"羅馬拼音\",\"options\":[\"選項A\",\"選項B\",\"選項C\",\"選項D\"],\"answer\":0,\"explanation\":\"1句繁中解析\" }",
+    "5. builder：{ \"type\":\"builder\",\"prompt\":\"繁中題幹\",\"tiles\":[\"詞1\",\"詞2\",\"詞3\",\"干擾詞\"],\"answerTiles\":[\"詞1\",\"詞2\",\"詞3\"],\"audioText\":\"正確完整日文句\",\"explanation\":\"1句繁中解析\" }",
+    "6. 嚴格遵守欄位名稱：options 必須剛好 4 個非空字串、answer 必須為整數 0..3、不可省略 explanation。"
+  ].join("\n");
 
   const LEVEL_GUIDE = {
     beginner: "JLPT N5 初級（基礎問候、餐廳點餐、時間助詞 に・で・を・は、ます形）",
@@ -25,6 +30,8 @@ LearnJP.AiGenerator = (function () {
   };
 
   let lastUsedModel = "";
+  let lastRateLimitAt = 0;
+  let activeForegroundCalls = 0;
   const noThinkingModels = {};
   const prefetchCache = {
     flashcards: {},
@@ -210,28 +217,103 @@ LearnJP.AiGenerator = (function () {
     }
   }
 
-  function extractJsonPayload(text) {
-    let cleaned = String(text || "").trim();
-    cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-    try {
-      return JSON.parse(cleaned);
-    } catch (firstErr) {
-      const firstBrace = cleaned.indexOf("{");
-      const lastBrace = cleaned.lastIndexOf("}");
-      if (firstBrace !== -1 && lastBrace > firstBrace) {
-        try {
-          return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-        } catch (e2) {
-          // continue to array fallback
+  function _salvageTruncatedArrayJson(cleaned) {
+    // When a model hits MAX_TOKENS mid-JSON, salvage every complete object
+    // inside "questions":[...] or "flashcards":[...] so partial output still works.
+    const keyMatch = cleaned.match(/"(questions|flashcards)"\s*:\s*\[/);
+    if (!keyMatch) return null;
+    const keyName = keyMatch[1];
+    const startArr = cleaned.indexOf("[", keyMatch.index);
+    if (startArr === -1) return null;
+    const items = [];
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let objStart = -1;
+    for (let i = startArr + 1; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === "{") {
+        if (depth === 0) objStart = i;
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0 && objStart !== -1) {
+          const slice = cleaned.slice(objStart, i + 1).replace(/,\s*([}\]])/g, "$1");
+          try {
+            items.push(JSON.parse(slice));
+          } catch (e) {
+            // skip malformed element
+          }
+          objStart = -1;
         }
       }
-      const firstBracket = cleaned.indexOf("[");
-      const lastBracket = cleaned.lastIndexOf("]");
-      if (firstBracket !== -1 && lastBracket > firstBracket) {
-        return JSON.parse(cleaned.slice(firstBracket, lastBracket + 1));
-      }
-      throw firstErr;
     }
+    if (!items.length) return null;
+    const out = {};
+    out[keyName] = items;
+    return out;
+  }
+
+  function extractJsonPayload(text) {
+    let cleaned = String(text || "").replace(/^\uFEFF/, "").trim();
+    // Extract fenced ```json ... ``` block even if wrapped by prose
+    const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch && fenceMatch[1] && fenceMatch[1].trim()) {
+      cleaned = fenceMatch[1].trim();
+    } else {
+      cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    }
+
+    const tryParse = function (str) {
+      try {
+        return { ok: true, value: JSON.parse(str) };
+      } catch (e1) {
+        // Strip trailing commas before } or ] (common LLM JSON mistake)
+        const noTrailing = str.replace(/,\s*([}\]])/g, "$1");
+        try {
+          return { ok: true, value: JSON.parse(noTrailing) };
+        } catch (e2) {
+          return { ok: false, error: e1 };
+        }
+      }
+    };
+
+    const direct = tryParse(cleaned);
+    if (direct.ok) return direct.value;
+
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const braceRes = tryParse(cleaned.slice(firstBrace, lastBrace + 1));
+      if (braceRes.ok) return braceRes.value;
+    }
+
+    const firstBracket = cleaned.indexOf("[");
+    const lastBracket = cleaned.lastIndexOf("]");
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      const arrRes = tryParse(cleaned.slice(firstBracket, lastBracket + 1));
+      if (arrRes.ok) return arrRes.value;
+    }
+
+    // Last resort: recover complete question/flashcard objects from truncated output
+    const salvaged = _salvageTruncatedArrayJson(cleaned);
+    if (salvaged) return salvaged;
+
+    throw direct.error;
   }
 
   function _extractCandidateJson(data) {
@@ -259,8 +341,17 @@ LearnJP.AiGenerator = (function () {
     if (!targetList.length) {
       throw new Error("AI 回應中找不到文字資料，請重試一次。");
     }
+    // Prefer the last non-thought part; if JSON was split across parts, try joined text too
     const chosenText = targetList[targetList.length - 1].text;
-    return extractJsonPayload(chosenText);
+    try {
+      return extractJsonPayload(chosenText);
+    } catch (e1) {
+      if (targetList.length > 1) {
+        const joined = targetList.map(function (p) { return p.text; }).join("\n");
+        return extractJsonPayload(joined);
+      }
+      throw e1;
+    }
   }
 
   function translateHttpError(status, rawMessage) {
@@ -274,16 +365,34 @@ LearnJP.AiGenerator = (function () {
     if (status === 429 || /quota|rate limit|resource_exhausted/i.test(raw)) {
       return "已達免費每分鐘呼叫上限 (HTTP 429)，請稍候約 30～60 秒後再試一次。";
     }
+    if (/abort|timeout|timed out/i.test(raw)) {
+      return "AI 伺服器回應逾時，請稍候再試一次。";
+    }
     if (/failed to fetch|networkerror|load failed/i.test(raw)) {
       return "無法連線至 AI 伺服器，請檢查網路連線，或關閉可能攔截 googleapis.com 的廣告阻擋外掛。";
     }
     return raw || "AI 伺服器請求失敗 (HTTP " + status + ")";
   }
 
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 25000;
+    if (typeof window.AbortController !== "function") {
+      return fetch(url, options);
+    }
+    const ctrl = new window.AbortController();
+    const timer = setTimeout(function () {
+      try { ctrl.abort(); } catch (e) {}
+    }, ms);
+    const merged = Object.assign({}, options || {}, { signal: ctrl.signal });
+    return fetch(url, merged).finally(function () {
+      clearTimeout(timer);
+    });
+  }
+
   function _buildGenerationConfig(modelId, skipThinking) {
     const cfg = {
-      temperature: 0.75,
-      maxOutputTokens: 1600,
+      temperature: 0.7,
+      maxOutputTokens: 4096,
       responseMimeType: "application/json"
     };
     const m = String(modelId || "");
@@ -302,7 +411,7 @@ LearnJP.AiGenerator = (function () {
   async function callOpenAiJson(apiKey, promptText) {
     let res;
     try {
-      res = await fetch("https://api.openai.com/v1/chat/completions", {
+      res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         referrerPolicy: "strict-origin-when-cross-origin",
         headers: {
@@ -311,12 +420,12 @@ LearnJP.AiGenerator = (function () {
         },
         body: JSON.stringify({
           model: "gpt-4o-mini",
-          temperature: 0.75,
-          max_tokens: 1600,
+          temperature: 0.7,
+          max_tokens: 3200,
           response_format: { type: "json_object" },
           messages: [{ role: "user", content: promptText }]
         })
-      });
+      }, 25000);
     } catch (netErr) {
       throw new Error(translateHttpError(0, netErr && netErr.message));
     }
@@ -350,7 +459,7 @@ LearnJP.AiGenerator = (function () {
 
     let res;
     try {
-      res = await fetch(endpoint, {
+      res = await fetchWithTimeout(endpoint, {
         method: "POST",
         referrerPolicy: "strict-origin-when-cross-origin",
         headers: { "Content-Type": "application/json" },
@@ -358,13 +467,14 @@ LearnJP.AiGenerator = (function () {
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: cfg
         })
-      });
+      }, 25000);
     } catch (netErr) {
       return {
         ok: false,
         status: 0,
-        message: translateHttpError(0, netErr && netErr.message),
-        fatalKeyError: true
+        message: translateHttpError(0, netErr && (netErr.name === "AbortError" ? "timeout" : netErr.message)),
+        fatalKeyError: false,
+        isNetworkError: true
       };
     }
 
@@ -377,6 +487,9 @@ LearnJP.AiGenerator = (function () {
         }
       } catch (e) {
         // ignore
+      }
+      if (res.status === 429) {
+        lastRateLimitAt = Date.now();
       }
       const isFatalKey =
         res.status === 401 ||
@@ -397,9 +510,19 @@ LearnJP.AiGenerator = (function () {
       };
     }
 
-    const data = await res.json();
-    const parsed = _extractCandidateJson(data);
-    return { ok: true, json: parsed };
+    try {
+      const data = await res.json();
+      const parsed = _extractCandidateJson(data);
+      return { ok: true, json: parsed };
+    } catch (parseErr) {
+      return {
+        ok: false,
+        status: res.status,
+        message: (parseErr && parseErr.message) || "AI 回應格式解析失敗，請重試一次。",
+        fatalKeyError: false,
+        isParseError: true
+      };
+    }
   }
 
   async function discoverGeminiModels(apiKey) {
@@ -455,6 +578,7 @@ LearnJP.AiGenerator = (function () {
     });
 
     let lastFailure = null;
+    let networkFailures = 0;
     const tried = {};
 
     for (let i = 0; i < queue.length; i++) {
@@ -469,6 +593,13 @@ LearnJP.AiGenerator = (function () {
       lastFailure = attempt;
       if (attempt.fatalKeyError) {
         throw new Error(attempt.message);
+      }
+      if (attempt.isNetworkError) {
+        networkFailures++;
+        if (networkFailures >= 2) {
+          throw new Error(attempt.message);
+        }
+        await new Promise(function (resolve) { setTimeout(resolve, 600); });
       }
     }
 
@@ -504,36 +635,50 @@ LearnJP.AiGenerator = (function () {
     }
   }
 
+  async function _runWithValidationRetry(taskFn) {
+    try {
+      return await taskFn(false);
+    } catch (firstErr) {
+      const msg = String((firstErr && firstErr.message) || "");
+      // Do not retry on fatal key / permission / rate limit / network errors
+      if (/API Key|401|403|429|上限|網路連線|逾時|尚未設定/i.test(msg)) {
+        throw firstErr;
+      }
+      return await taskFn(true);
+    }
+  }
+
   // ==================== Internal Pure Fetch + Validate Helpers ====================
   async function _fetchValidLevelQuestions(level, topic, count) {
-    const prompt = [
-      "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 題。",
-      "回傳 JSON：{ \"questions\": [ ... ] }。",
-      "規則：",
-      "1. 混合 \"choice\"、\"builder\"、\"listening\"；說明與 explanation 用台灣繁體中文且精簡扼要（1 句重點、45 字以內）。",
-      "2. 日文漢字標註 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
-      "3. choice：{ \"type\":\"choice\",\"prompt\",\"jpSentence\",\"audioText\",\"options\":[4],\"answer\":0..3,\"explanation\" }",
-      "4. listening：{ \"type\":\"listening\",\"prompt\",\"audioText\",\"phoneticHint\",\"options\":[4],\"answer\":0..3,\"explanation\" }",
-      "5. builder：{ \"type\":\"builder\",\"prompt\",\"tiles\":[含answerTiles與1干擾],\"answerTiles\":[正解順序],\"audioText\",\"explanation\" }"
-    ].join("\n");
+    return _runWithValidationRetry(async function (isRetry) {
+      const prompt = [
+        "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 題。",
+        "請只回傳合法 JSON 物件：{ \"questions\": [ ... ] }。",
+        "規則：",
+        "1. 混合 \"choice\"、\"builder\"、\"listening\"；說明與 explanation 用台灣繁體中文且精簡扼要（1 句重點、45 字以內）。",
+        "2. 日文漢字標註 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
+        QUESTION_SCHEMA_SPEC,
+        isRetry ? "重要：請務必嚴格輸出完整、可 JSON.parse 的 JSON 與上述精確欄位名稱，不可省略 options/answer/explanation。" : ""
+      ].filter(Boolean).join("\n");
 
-    const parsed = await callAiJson(prompt);
-    const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
-    const stamp = Date.now();
-    const valid = [];
+      const parsed = await callAiJson(prompt);
+      const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
+      const stamp = Date.now();
+      const valid = [];
 
-    rawList.forEach(function (item, idx) {
-      const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-" + stamp + "-" + idx);
-      if (norm) {
-        norm._origin = "ai";
-        valid.push(norm);
+      rawList.forEach(function (item, idx) {
+        const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-" + stamp + "-" + idx);
+        if (norm) {
+          norm._origin = "ai";
+          valid.push(norm);
+        }
+      });
+
+      if (!valid.length) {
+        throw new Error("AI 產生的題目格式驗證未通過，請再試一次或更換主題。");
       }
+      return valid;
     });
-
-    if (!valid.length) {
-      throw new Error("AI 產生的題目格式驗證未通過，請再試一次或更換主題。");
-    }
-    return valid;
   }
 
   async function _fetchValidFlashcards(level, topic, count) {
@@ -550,30 +695,33 @@ LearnJP.AiGenerator = (function () {
       ? "避開已存在單字：" + existingWords.slice(-35).join("、") + "。"
       : "";
 
-    const prompt = [
-      "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 張單字閃卡。",
-      avoidClause,
-      "回傳 JSON：{ \"flashcards\": [ ... ] }。",
-      "格式：{ \"word\":\"{漢字|かな}或假名\",\"reading\":\"平假名\",\"pitch\":\"⓪或①\",\"pos\":\"詞性\",\"meaning\":\"繁中意思\",\"exampleJp\":\"簡短日文例句含{漢字|かな}\",\"exampleZh\":\"繁中翻譯\" }。"
-    ].filter(Boolean).join("\n");
+    return _runWithValidationRetry(async function (isRetry) {
+      const prompt = [
+        "你是台灣繁體中文日語教師，針對「" + topic + "」與「" + LEVEL_GUIDE[level] + "」快速出 " + count + " 張單字閃卡。",
+        avoidClause,
+        "請只回傳合法 JSON 物件：{ \"flashcards\": [ ... ] }。",
+        "每張卡格式：{ \"word\":\"{漢字|かな}或假名\",\"reading\":\"平假名\",\"pitch\":\"⓪或①\",\"pos\":\"詞性\",\"meaning\":\"繁中意思\",\"exampleJp\":\"簡短日文例句含{漢字|かな}\",\"exampleZh\":\"繁中翻譯\" }。",
+        isRetry ? "重要：務必包含 word、meaning、exampleJp 三個非空字串欄位並回傳完整 JSON。" : ""
+      ].filter(Boolean).join("\n");
 
-    const parsed = await callAiJson(prompt);
-    const rawList = Array.isArray(parsed && parsed.flashcards) ? parsed.flashcards : Array.isArray(parsed) ? parsed : [];
-    const stamp = Date.now();
-    const valid = [];
+      const parsed = await callAiJson(prompt);
+      const rawList = Array.isArray(parsed && parsed.flashcards) ? parsed.flashcards : Array.isArray(parsed) ? parsed : [];
+      const stamp = Date.now();
+      const valid = [];
 
-    rawList.forEach(function (item, idx) {
-      const norm = LearnJP.CloudSync.normalizeFlashcard(
-        Object.assign({ id: "fc-ai-" + stamp + "-" + idx, level: level }, item),
-        level
-      );
-      if (norm) valid.push(norm);
+      rawList.forEach(function (item, idx) {
+        const norm = LearnJP.CloudSync.normalizeFlashcard(
+          Object.assign({ id: "fc-ai-" + stamp + "-" + idx, level: level }, item),
+          level
+        );
+        if (norm) valid.push(norm);
+      });
+
+      if (!valid.length) {
+        throw new Error("AI 產生的閃卡格式無效，請再試一次。");
+      }
+      return valid;
     });
-
-    if (!valid.length) {
-      throw new Error("AI 產生的閃卡格式無效，請再試一次。");
-    }
-    return valid;
   }
 
   async function _fetchValidUnitQuestions(unit, count) {
@@ -586,31 +734,37 @@ LearnJP.AiGenerator = (function () {
       .map(function (q) { return q.prompt; })
       .join(" / ");
 
-    const prompt = [
-      "你是台灣繁體中文日語教師，為單元「" + unit.title + "」（" + unit.subtitle + "，" + LEVEL_GUIDE[level] + "）快速出 " + count + " 題。",
-      grammarText ? "核心文法：" + grammarText : "",
-      existingPrompts ? "避免重複：" + existingPrompts : "",
-      "回傳 JSON：{ \"questions\": [ ... ] }。",
-      "規則：混合 choice、builder、listening；explanation 精簡扼要（1 句重點、45 字以內）；漢字標註 {漢字|かな}，audioText 純假名或漢字。"
-    ].filter(Boolean).join("\n");
+    return _runWithValidationRetry(async function (isRetry) {
+      const prompt = [
+        "你是台灣繁體中文日語教師，為單元「" + unit.title + "」（" + unit.subtitle + "，" + LEVEL_GUIDE[level] + "）快速出 " + count + " 題。",
+        grammarText ? "核心文法：" + grammarText : "",
+        existingPrompts ? "避免重複：" + existingPrompts : "",
+        "請只回傳合法 JSON 物件：{ \"questions\": [ ... ] }。",
+        "規則：",
+        "1. 混合 \"choice\"、\"builder\"、\"listening\"；explanation 用台灣繁體中文且精簡扼要（1 句重點、45 字以內）。",
+        "2. 日文漢字標註 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
+        QUESTION_SCHEMA_SPEC,
+        isRetry ? "重要：請嚴格輸出完整 JSON 與上述精確欄位名稱，不可省略 options/answer/explanation。" : ""
+      ].filter(Boolean).join("\n");
 
-    const parsed = await callAiJson(prompt);
-    const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
-    const stamp = Date.now();
-    const valid = [];
+      const parsed = await callAiJson(prompt);
+      const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
+      const stamp = Date.now();
+      const valid = [];
 
-    rawList.forEach(function (item, idx) {
-      const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-uq-" + unit.id + "-" + stamp + "-" + idx);
-      if (norm) {
-        norm._origin = "ai";
-        valid.push(norm);
+      rawList.forEach(function (item, idx) {
+        const norm = LearnJP.CloudSync.normalizeQuestion(item, level, "ai-uq-" + unit.id + "-" + stamp + "-" + idx);
+        if (norm) {
+          norm._origin = "ai";
+          valid.push(norm);
+        }
+      });
+
+      if (!valid.length) {
+        throw new Error("AI 產生的單元題目格式未通過驗證，請再試一次。");
       }
+      return valid;
     });
-
-    if (!valid.length) {
-      throw new Error("AI 產生的單元題目格式未通過驗證，請再試一次。");
-    }
-    return valid;
   }
 
   async function _fetchValidChapterQuestions(chapter, count) {
@@ -618,30 +772,36 @@ LearnJP.AiGenerator = (function () {
     const existing = (chapter.checkpointQuiz || []).slice(-6).map(function (q) { return q.prompt; }).join(" / ");
     const targetLvl = chapter.chapterNum >= 7 ? "intermediate" : "beginner";
 
-    const prompt = [
-      "你是台灣繁體中文日語教師，針對初學講義「" + chapter.title + "」（涵蓋：" + headings + "）快速出 " + count + " 題初學者隨堂練習。",
-      existing ? "避免重複：" + existing : "",
-      "回傳 JSON：{ \"questions\": [ ... ] }。",
-      "規則：混合 choice、builder、listening；explanation 用台灣繁中且精簡扼要（1 句、45字內）；漢字標註 {漢字|かな}，audioText 純假名或漢字。"
-    ].filter(Boolean).join("\n");
+    return _runWithValidationRetry(async function (isRetry) {
+      const prompt = [
+        "你是台灣繁體中文日語教師，針對初學講義「" + chapter.title + "」（涵蓋：" + headings + "）快速出 " + count + " 題初學者隨堂練習。",
+        existing ? "避免重複：" + existing : "",
+        "請只回傳合法 JSON 物件：{ \"questions\": [ ... ] }。",
+        "規則：",
+        "1. 混合 \"choice\"、\"builder\"、\"listening\"；explanation 用台灣繁體中文且精簡扼要（1 句、45 字內）。",
+        "2. 日文漢字標註 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
+        QUESTION_SCHEMA_SPEC,
+        isRetry ? "重要：請嚴格輸出完整 JSON 與上述精確欄位名稱，不可省略 options/answer/explanation。" : ""
+      ].filter(Boolean).join("\n");
 
-    const parsed = await callAiJson(prompt);
-    const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
-    const stamp = Date.now();
-    const valid = [];
+      const parsed = await callAiJson(prompt);
+      const rawList = Array.isArray(parsed && parsed.questions) ? parsed.questions : Array.isArray(parsed) ? parsed : [];
+      const stamp = Date.now();
+      const valid = [];
 
-    rawList.forEach(function (item, idx) {
-      const norm = LearnJP.CloudSync.normalizeQuestion(item, targetLvl, "ai-tb-" + chapter.id + "-" + stamp + "-" + idx);
-      if (norm) {
-        norm._origin = "ai";
-        valid.push(norm);
+      rawList.forEach(function (item, idx) {
+        const norm = LearnJP.CloudSync.normalizeQuestion(item, targetLvl, "ai-tb-" + chapter.id + "-" + stamp + "-" + idx);
+        if (norm) {
+          norm._origin = "ai";
+          valid.push(norm);
+        }
+      });
+
+      if (!valid.length) {
+        throw new Error("AI 產生的講義測驗格式未通過驗證，請再試一次。");
       }
+      return valid;
     });
-
-    if (!valid.length) {
-      throw new Error("AI 產生的講義測驗格式未通過驗證，請再試一次。");
-    }
-    return valid;
   }
 
   // ==================== Commit Helpers ====================
@@ -707,6 +867,8 @@ LearnJP.AiGenerator = (function () {
     const key = "fc:" + lvl;
     if (
       !hasApiKey() ||
+      activeForegroundCalls > 0 ||
+      (Date.now() - lastRateLimitAt < 15000) ||
       window.location.search.indexOf("selftest=1") !== -1 ||
       hasPrefetchedFlashcards(lvl) ||
       prefetchCache.inFlight[key]
@@ -746,6 +908,8 @@ LearnJP.AiGenerator = (function () {
 
     if (
       !hasApiKey() ||
+      activeForegroundCalls > 0 ||
+      (Date.now() - lastRateLimitAt < 15000) ||
       window.location.search.indexOf("selftest=1") !== -1 ||
       alreadyCached ||
       prefetchCache.inFlight[key]
@@ -788,9 +952,14 @@ LearnJP.AiGenerator = (function () {
       return cached;
     }
 
-    const valid = await _fetchValidLevelQuestions(level, topic, count);
-    commitLevelQuestions(level, valid);
-    return valid;
+    activeForegroundCalls++;
+    try {
+      const valid = await _fetchValidLevelQuestions(level, topic, count);
+      commitLevelQuestions(level, valid);
+      return valid;
+    } finally {
+      activeForegroundCalls = Math.max(0, activeForegroundCalls - 1);
+    }
   }
 
   async function generateFlashcards(opts) {
@@ -805,9 +974,14 @@ LearnJP.AiGenerator = (function () {
       return cached;
     }
 
-    const valid = await _fetchValidFlashcards(level, topic, count);
-    commitFlashcards(valid);
-    return valid;
+    activeForegroundCalls++;
+    try {
+      const valid = await _fetchValidFlashcards(level, topic, count);
+      commitFlashcards(valid);
+      return valid;
+    } finally {
+      activeForegroundCalls = Math.max(0, activeForegroundCalls - 1);
+    }
   }
 
   async function generateUnitQuestions(opts) {
@@ -822,9 +996,14 @@ LearnJP.AiGenerator = (function () {
       return cached;
     }
 
-    const valid = await _fetchValidUnitQuestions(unit, count);
-    commitUnitQuestions(unit, valid);
-    return valid;
+    activeForegroundCalls++;
+    try {
+      const valid = await _fetchValidUnitQuestions(unit, count);
+      commitUnitQuestions(unit, valid);
+      return valid;
+    } finally {
+      activeForegroundCalls = Math.max(0, activeForegroundCalls - 1);
+    }
   }
 
   async function generateTextbookQuestions(opts) {
@@ -840,9 +1019,14 @@ LearnJP.AiGenerator = (function () {
       return cached;
     }
 
-    const valid = await _fetchValidChapterQuestions(chapter, count);
-    commitLevelQuestions(targetLvl, valid);
-    return valid;
+    activeForegroundCalls++;
+    try {
+      const valid = await _fetchValidChapterQuestions(chapter, count);
+      commitLevelQuestions(targetLvl, valid);
+      return valid;
+    } finally {
+      activeForegroundCalls = Math.max(0, activeForegroundCalls - 1);
+    }
   }
 
   async function generateCourseUnit(opts) {
@@ -850,62 +1034,91 @@ LearnJP.AiGenerator = (function () {
     const existingUnits = (LearnJP.CourseData.units || []).filter(function (u) { return u.level === level; });
     const existingTitles = existingUnits.map(function (u) { return u.title; }).join("、");
 
-    const prompt = [
-      "你是台灣繁體中文日語課程設計師，為「" + LEVEL_GUIDE[level] + "」快速設計 1 個新實戰單元。",
-      existingTitles ? "避開已有單元：" + existingTitles : "",
-      "回傳 JSON：{ \"icon\":\"emoji\",\"title\":\"繁中標題\",\"subtitle\":\"2-3關鍵句型\",\"grammarNotes\":[{\"pattern\",\"explain\",\"example\"}],\"vocabPreview\":[{\"jp\",\"romaji\",\"meaning\"}],\"questions\":[5題混合choice/builder/listening] }。",
-      "注意：grammarNotes 2個、vocabPreview 4個、questions 5個，explanation 精簡扼要（1 句、45字內），漢字用 {漢字|かな}，audioText 為純假名或漢字。"
-    ].filter(Boolean).join("\n");
+    activeForegroundCalls++;
+    try {
+      return await _runWithValidationRetry(async function (isRetry) {
+        const prompt = [
+          "你是台灣繁體中文日語課程設計師，為「" + LEVEL_GUIDE[level] + "」快速設計 1 個新實戰單元。",
+          existingTitles ? "避開已有單元：" + existingTitles : "",
+          "請只回傳合法 JSON 物件：{ \"icon\":\"emoji\",\"title\":\"繁中標題\",\"subtitle\":\"2-3個核心句型\",\"grammarNotes\":[{\"pattern\":\"句型\",\"explain\":\"繁中解說\",\"example\":\"日文例句（繁中翻譯）\"}],\"vocabPreview\":[{\"jp\":\"{漢字|かな}\",\"romaji\":\"羅馬拼音\",\"meaning\":\"繁中意思\"}],\"questions\":[5題] }。",
+          "規則：",
+          "1. grammarNotes 2個、vocabPreview 4個、questions 5個（混合 choice、builder、listening）。",
+          "2. explanation 精簡扼要（1 句、45 字內），漢字用 {漢字|かな}，audioText 為純假名或漢字（不可含 {} 或 |）。",
+          QUESTION_SCHEMA_SPEC,
+          isRetry ? "重要：請嚴格輸出完整 JSON 與所有必要欄位（title 與至少 3 題完整 questions）。" : ""
+        ].filter(Boolean).join("\n");
 
-    const parsed = await callAiJson(prompt);
-    const title = String((parsed && parsed.title) || "").trim();
-    const subtitle = String((parsed && parsed.subtitle) || "").trim();
-    const rawQs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
-    const stamp = Date.now();
-    const unitId = "ai-u-" + level + "-" + stamp;
-    const validQs = [];
+        const parsed = await callAiJson(prompt);
+        const title = String((parsed && parsed.title) || "").trim() || (LearnJP.CourseData.levels[level].shortName + " AI 實戰單元");
+        const subtitle = String((parsed && parsed.subtitle) || "").trim();
+        const rawQs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
+        const stamp = Date.now();
+        const unitId = "ai-u-" + level + "-" + stamp;
+        const validQs = [];
 
-    rawQs.forEach(function (q, idx) {
-      const norm = LearnJP.CloudSync.normalizeQuestion(q, level, unitId + "-q" + idx);
-      if (norm) {
-        norm._origin = "ai";
-        validQs.push(norm);
-      }
-    });
+        rawQs.forEach(function (q, idx) {
+          const norm = LearnJP.CloudSync.normalizeQuestion(q, level, unitId + "-q" + idx);
+          if (norm) {
+            norm._origin = "ai";
+            validQs.push(norm);
+          }
+        });
 
-    if (!title || validQs.length < 4) {
-      throw new Error("AI 產生的單元內容不完整，請再試一次。");
+        if (validQs.length < 3) {
+          throw new Error("AI 產生的單元內容不完整（有效題目不足），請再試一次。");
+        }
+
+        const grammarNotes = Array.isArray(parsed && parsed.grammarNotes)
+          ? parsed.grammarNotes
+              .filter(function (g) { return g && g.pattern && g.explain; })
+              .slice(0, 4)
+              .map(function (g) {
+                return {
+                  pattern: String(g.pattern || "").trim(),
+                  explain: String(g.explain || "").trim(),
+                  example: String(g.example || "").trim()
+                };
+              })
+          : [];
+        const vocabPreview = Array.isArray(parsed && parsed.vocabPreview)
+          ? parsed.vocabPreview
+              .filter(function (v) { return v && (v.jp || v.word) && (v.meaning || v.zh); })
+              .slice(0, 6)
+              .map(function (v) {
+                return {
+                  jp: String(v.jp || v.word || "").trim(),
+                  romaji: String(v.romaji || v.reading || "").trim(),
+                  meaning: String(v.meaning || v.zh || "").trim()
+                };
+              })
+          : [];
+
+        const newUnit = {
+          id: unitId,
+          level: level,
+          order: existingUnits.length + 1,
+          icon: String((parsed && parsed.icon) || "✨"),
+          title: title,
+          subtitle: subtitle || "AI 擴充實戰主題",
+          xpReward: 45,
+          _isAiUnit: true,
+          grammarNotes: grammarNotes.length
+            ? grammarNotes
+            : [{ pattern: title, explain: subtitle || "核心情境表達練習。", example: validQs[0].audioText || "" }],
+          vocabPreview: vocabPreview,
+          questions: validQs
+        };
+
+        LearnJP.CourseData.units.push(newUnit);
+        const aiUnits = loadAiUnits();
+        aiUnits.push(newUnit);
+        saveAiUnits(aiUnits.slice(-20));
+
+        return newUnit;
+      });
+    } finally {
+      activeForegroundCalls = Math.max(0, activeForegroundCalls - 1);
     }
-
-    const grammarNotes = Array.isArray(parsed.grammarNotes)
-      ? parsed.grammarNotes.filter(function (g) { return g && g.pattern && g.explain; }).slice(0, 4)
-      : [];
-    const vocabPreview = Array.isArray(parsed.vocabPreview)
-      ? parsed.vocabPreview.filter(function (v) { return v && v.jp && v.meaning; }).slice(0, 6)
-      : [];
-
-    const newUnit = {
-      id: unitId,
-      level: level,
-      order: existingUnits.length + 1,
-      icon: String(parsed.icon || "✨"),
-      title: title,
-      subtitle: subtitle || "AI 擴充實戰主題",
-      xpReward: 45,
-      _isAiUnit: true,
-      grammarNotes: grammarNotes.length
-        ? grammarNotes
-        : [{ pattern: title, explain: subtitle || "核心情境表達練習。", example: validQs[0].audioText || "" }],
-      vocabPreview: vocabPreview,
-      questions: validQs
-    };
-
-    LearnJP.CourseData.units.push(newUnit);
-    const aiUnits = loadAiUnits();
-    aiUnits.push(newUnit);
-    saveAiUnits(aiUnits.slice(-20));
-
-    return newUnit;
   }
 
   function init() {
@@ -944,6 +1157,7 @@ LearnJP.AiGenerator = (function () {
   return {
     init: init,
     sanitizeKey: sanitizeKey,
+    _extractJsonPayload: extractJsonPayload,
     _extractCandidateJson: _extractCandidateJson,
     _buildGenerationConfig: _buildGenerationConfig,
     _injectPrefetchForTest: _injectPrefetchForTest,

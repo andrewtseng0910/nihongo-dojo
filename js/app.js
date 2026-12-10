@@ -2727,7 +2727,7 @@ LearnJP.App = (function () {
       '<section class="card col-6">' +
       '<div class="card-title-row">' +
       '<h2 class="card-title">🔊 語音朗讀檢查</h2>' +
-      '<span class="badge badge-neutral">v19</span>' +
+      '<span class="badge badge-neutral">v20</span>' +
       "</div>" +
       '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">聽力或朗讀沒聲音時，先在這裡檢查：瀏覽器有沒有支援語音朗讀、有沒有偵測到日文語音，或直接試聽網路語音備援。</p>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
@@ -3635,42 +3635,47 @@ LearnJP.App = (function () {
     const body = byId("lesson-preview-body");
     if (!modal || !body) return;
 
-    const grammarHtml = unit.grammarNotes
+    const grammarHtml = (Array.isArray(unit.grammarNotes) ? unit.grammarNotes : [])
       .map(function (g) {
+        const exampleStr = String((g && g.example) || "").trim();
         return (
           '<div class="grammar-note-card">' +
           '<div style="font-weight:800;color:var(--primary);margin-bottom:4px">' +
-          LearnJP.escapeHtml(g.pattern) +
+          LearnJP.escapeHtml((g && g.pattern) || "") +
           "</div>" +
-          '<div style="font-size:0.9rem;margin-bottom:8px">' +
-          LearnJP.escapeHtml(g.explain) +
+          '<div style="font-size:0.9rem;margin-bottom:' + (exampleStr ? "8px" : "0") + '">' +
+          LearnJP.escapeHtml((g && g.explain) || "") +
           "</div>" +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.92rem;background:var(--surface);padding:8px 10px;border-radius:8px;border:1px solid var(--border)">' +
-          "<span>" +
-          LearnJP.formatRuby(g.example) +
-          "</span>" +
-          audioButtonHtml(g.example.split("（")[0], "聽例句") +
-          "</div>" +
+          (exampleStr
+            ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.92rem;background:var(--surface);padding:8px 10px;border-radius:8px;border:1px solid var(--border)">' +
+              "<span>" +
+              LearnJP.formatRuby(exampleStr) +
+              "</span>" +
+              audioButtonHtml(exampleStr.split("（")[0], "聽例句") +
+              "</div>"
+            : "") +
           "</div>"
         );
       })
       .join("");
 
-    const vocabHtml = unit.vocabPreview
+    const vocabHtml = (Array.isArray(unit.vocabPreview) ? unit.vocabPreview : [])
       .map(function (v) {
+        const jpStr = String((v && v.jp) || "").trim();
+        const romajiStr = String((v && v.romaji) || "").trim();
+        const meaningStr = String((v && v.meaning) || "").trim();
         return (
           '<div class="vocab-mini-card">' +
           "<div>" +
           '<div style="font-weight:800">' +
-          LearnJP.formatRuby(v.jp) +
+          LearnJP.formatRuby(jpStr) +
           "</div>" +
           '<div style="font-size:0.8rem;color:var(--text-muted)">' +
-          LearnJP.escapeHtml(v.romaji) +
-          " · " +
-          LearnJP.escapeHtml(v.meaning) +
+          (romajiStr ? LearnJP.escapeHtml(romajiStr) + " · " : "") +
+          LearnJP.escapeHtml(meaningStr) +
           "</div>" +
           "</div>" +
-          audioButtonHtml(v.jp, "讀") +
+          (jpStr ? audioButtonHtml(jpStr, "讀") : "") +
           "</div>"
         );
       })
@@ -6853,6 +6858,108 @@ LearnJP.runSelfTest = async function () {
     assert(document.querySelector('[data-action="ai-generate-quiz"]') === null, "Cloud view should not duplicate standalone AI quiz generator");
     assert(document.getElementById("gemini-key-input") !== null, "Cloud view must retain Gemini API key management");
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
+    // 25. Resilient JSON extraction: prose-wrapped fences, trailing commas, and truncated MAX_TOKENS array salvage
+    const proseJson = LearnJP.AiGenerator._extractJsonPayload('這是題目：\n```json\n{"questions":[{"type":"choice","prompt":"Q1",},]}\n```\n祝學習順利！');
+    assert(proseJson && Array.isArray(proseJson.questions) && proseJson.questions.length === 1, "extractJsonPayload failed on prose-wrapped trailing-comma JSON");
+    const truncatedJson = LearnJP.AiGenerator._extractJsonPayload('{"questions":[{"type":"choice","prompt":"Q1","options":["a","b","c","d"],"answer":0,"explanation":"ok"},{"type":"choice","prompt":"Q2","options":["a","b"');
+    assert(truncatedJson && Array.isArray(truncatedJson.questions) && truncatedJson.questions.length === 1 && truncatedJson.questions[0].prompt === "Q1", "extractJsonPayload failed to salvage complete items from truncated JSON");
+
+    // 26. Resilient question normalization: LLM field aliases, letter/text answer, ruby stripping in audioText
+    const aliasChoice = LearnJP.CloudSync.normalizeQuestion({
+      type: "multiple_choice",
+      question: "選正確助詞",
+      choices: ["は", "が", "を", "に"],
+      correctAnswer: "B",
+      audioText: "{私|わたし}は{学生|がくせい}です。"
+    }, "beginner");
+    assert(aliasChoice && aliasChoice.type === "choice" && aliasChoice.answer === 1 && aliasChoice.audioText === "私は学生です。" && aliasChoice.explanation.length > 0, "normalizeQuestion failed on LLM alias choice");
+
+    const textAnsChoice = LearnJP.CloudSync.normalizeQuestion({
+      type: "choice",
+      prompt: "選「吃」",
+      options: ["{飲|の}みます", "{食|た}べます", "{見|み}ます", "{行|い}きます"],
+      answer: "食べます",
+      explanation: "食べます是吃"
+    }, "beginner");
+    assert(textAnsChoice && textAnsChoice.answer === 1, "normalizeQuestion failed on text-matched answer");
+
+    const aliasBuilder = LearnJP.CloudSync.normalizeQuestion({
+      type: "reorder",
+      question: "請重組句子",
+      words: ["を", "パン", "食べます"],
+      correctOrder: ["パン", "を", "食べます"]
+    }, "beginner");
+    assert(aliasBuilder && aliasBuilder.type === "builder" && aliasBuilder.answerTiles.length === 3, "normalizeQuestion failed on LLM alias builder");
+
+    // 27. openLessonPreview null-safety for AI units with missing grammar example & maxOutputTokens >= 4096
+    assert(LearnJP.AiGenerator._buildGenerationConfig("gemini-2.5-flash").maxOutputTokens >= 4096, "maxOutputTokens must be >= 4096 to prevent JSON truncation");
+    const dummyAiUnit = {
+      id: "selftest-ai-unit-nullsafe",
+      level: "beginner",
+      order: 99,
+      icon: "✨",
+      title: "測試空值安全單元",
+      subtitle: "測試",
+      xpReward: 45,
+      _isAiUnit: true,
+      grammarNotes: [{ pattern: "〜ます", explain: "禮貌形" }],
+      vocabPreview: [{ jp: "{水|みず}", meaning: "水" }],
+      questions: []
+    };
+    LearnJP.CourseData.units.push(dummyAiUnit);
+    try {
+      LearnJP.Storage.setLevel("beginner");
+      document.querySelector('#main-nav .nav-item[data-view="courses"]').click();
+      const previewBtn = document.querySelector('[data-action="preview-unit"][data-unit="selftest-ai-unit-nullsafe"]');
+      assert(previewBtn, "Dummy AI unit preview button did not render");
+      previewBtn.click();
+      const previewModal = document.getElementById("lesson-preview-modal");
+      assert(previewModal && !previewModal.hidden, "openLessonPreview crashed or failed on missing grammar example");
+      previewModal.querySelector('[data-close-modal="lesson-preview-modal"]').click();
+    } finally {
+      LearnJP.CourseData.units = LearnJP.CourseData.units.filter(function (u) { return u.id !== "selftest-ai-unit-nullsafe"; });
+      document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    }
+
+    // 28. Model fallback on malformed JSON: if the first Gemini model returns
+    // unparseable text, tryGeminiModel must NOT throw uncaught and callAiJson
+    // must automatically succeed with the next model.
+    const origFetch28 = window.fetch;
+    const hadKey28 = LearnJP.AiGenerator.hasApiKey();
+    let fetchCalls28 = 0;
+    try {
+      LearnJP.AiGenerator.setApiKey("AIzaSyFallbackTest_2828");
+      window.fetch = function () {
+        fetchCalls28++;
+        if (fetchCalls28 === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: function () {
+              return Promise.resolve({
+                candidates: [{ content: { parts: [{ text: "not valid json at all" }] } }]
+              });
+            }
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: function () {
+            return Promise.resolve({
+              candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }]
+            });
+          }
+        });
+      };
+      const connRes28 = await LearnJP.AiGenerator.testConnection();
+      assert(connRes28 && connRes28.ok === true, "callAiJson must recover via next model when first model returns invalid JSON");
+      assert(fetchCalls28 === 2, "Expected exactly 2 fetch attempts during parse-error fallback, got " + fetchCalls28);
+    } finally {
+      window.fetch = origFetch28;
+      if (!hadKey28) LearnJP.AiGenerator.clearApiKey();
+    }
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");

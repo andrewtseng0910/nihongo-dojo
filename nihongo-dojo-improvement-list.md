@@ -203,13 +203,12 @@
 
 ## 📍 目前交接進度（跨裝置接續開發備忘）
 
-- **更新時間**：2026-12-10 晚間（v19：AI 出題整合至各學習頁面、雲端頁精簡為系統設定中心；TTS 與手機版排版皆已結案）
-- **已完成項目**：`P0-1`（SM-2/Leitner SRS）、`P0-2`（N5 100 漢字專區）、`P0-3`（N5 32 題計時模擬考與弱點報告）、`P1-1`（`ja-JP` 口說跟讀與不支援降級打字＋填空打字產出題）、TTS 無聲問題修復、手機版全站排版美化、AI 出題入口整合至各學習頁
+- **更新時間**：2026-12-10 晚間（v20：修正 AI 出題偶發失敗問題，補齊欄位 Schema、JSON 容錯重試與單元預習防護）
+- **已完成項目**：`P0-1`（SM-2/Leitner SRS）、`P0-2`（N5 100 漢字專區）、`P0-3`（N5 32 題計時模擬考與弱點報告）、`P1-1`（`ja-JP` 口說跟讀與不支援降級打字＋填空打字產出題）、TTS 無聲問題修復、手機版全站排版美化、AI 出題入口整合至各學習頁、AI 出題穩定性全面修復
 - **新增檔案**：`js/data-kanji.js`、`js/data-mock-n5.js`
-- **Service Worker 快取版本**：`sw.js` 目前為 `nihongo-dojo-v19`（每次改 `js/` 或 `css/` 都要跟著升版，否則已安裝的 PWA 會繼續吃舊快取；頁面導覽已改為 Network-First 以加速更新生效）
-- **自動化驗證方式**：以無頭 Chrome 開啟 `index.html?selftest=1`，目前內建 **24 組自動化測試**（均須顯示 `data-selftest="PASSED"` / `ALL_SELFTESTS_PASSED` 且零 JS 錯誤；注意 `runSelfTest` 現在是 async，自測徽章是 `display:none`，只能從 DOM 看，不能從畫面看）
+- **Service Worker 快取版本**：`sw.js` 目前為 `nihongo-dojo-v20`（每次改 `js/` 或 `css/` 都要跟著升版，否則已安裝的 PWA 會繼續吃舊快取；頁面導覽已改為 Network-First 以加速更新生效）
+- **自動化驗證方式**：以無頭 Chrome 開啟 `index.html?selftest=1`，目前內建 **28 組自動化測試**（均須顯示 `data-selftest="PASSED"` / `ALL_SELFTESTS_PASSED` 且零 JS 錯誤；注意 `runSelfTest` 現在是 async，自測徽章是 `display:none`，只能從 DOM 看，不能從畫面看）
 - **下一步待辦**：從 **`P1-2. 聽力升級：真人錄音優先，TTS 為備援`** 開始（可沿用 `js/audio.js` 已建立的 `playTrack()` 與 `js/data-mock-n5.js` 的 `audioTracks` 分離音檔結構）
-- **其他待修筆記**：在處理 `P1-3 AI 出題品管` 時（或提前單獨修正），一併補強 `js/ai-generator.js` 的 `generateCourseUnit`（補齊題目欄位 Schema、提高 `maxOutputTokens`、`tryGeminiModel` JSON 解析容錯與 `openLessonPreview` 空值防護）
 
 ### 2026-12-10 晚間：手機版下方導覽太寬（已修好）
 
@@ -255,6 +254,16 @@
   2. **🗂️ 單字閃卡**：在牌組下方新增可展開的「✨ 主題 AI 擴充閃卡」抽屜，讓使用者不離頁即可指定主題生成 6 張單字閃卡。
   3. **☁️ 雲端設定**（原「雲端與 AI」）：移除冗餘的獨立出題面板，專注於「雲端題庫自動同步」、「AI 金鑰與題庫管理」（附各學習頁 AI 功能快速跳轉）、「語音朗讀檢查」與「跨裝置進度備份」。
   4. **驗證**：新增第 24 組自動化測試驗證 AI 出題整合位置，24 組全數 `PASSED`，360px / 390px 全頁維持 0px 橫向溢出。
+
+### 2026-12-10 晚間：AI 出題偶發失敗根因排查與修正（✅ 已完成，v20）
+
+- **修正項目**（`js/ai-generator.js`、`js/cloud-sync.js`、`js/app.js`、`sw.js` 升版至 `nihongo-dojo-v20`）：
+  1. **`tryGeminiModel` JSON 解析容錯＋備援接手**：攔截 `res.json()` 與 `_extractCandidateJson()` 拋出的錯誤，改回傳可重試失敗物件，讓 `callAiJson` 自動改試下一個備援模型而非直接崩潰。
+  2. **提高輸出上限與截斷搶救**：`maxOutputTokens` 從 1600 提高至 `4096`（OpenAI 提高至 `3200`）；`extractJsonPayload` 支援清除尾隨逗號、擷取前後有說明文字的 ```json 區塊，以及在 `MAX_TOKENS` 截斷時自動搶救陣列中已完整的題目／閃卡物件。
+  3. **補齊所有出題 Prompt 欄位 Schema＋自動重試**：將 `QUESTION_SCHEMA_SPEC` 統一補進單元出新題、講義加練與生成新單元 3 個漏寫欄位的 Prompt；所有 5 支生成函式新增驗證失敗 1 次自動重試；預設模型清單移除不存在的型號並加入 25 秒 `AbortController` 逾時與短暫網路重試；背景預取避讓前景出題與 429 冷卻期（15 秒）。
+  4. **放寬並強化 `normalizeQuestion` / `normalizeFlashcard`**：自動相容常見 LLM 欄位別名（`question`/`choices`/`correctAnswer`/`"A"-"D"`/選項文字比對/`correctOrder`）、自動去除 `audioText` 中的 `{漢字|かな}` 標記並補上預設解析，避免好題目被誤丟。
+  5. **`openLessonPreview` 空值防護**：防範 AI 生成單元缺少 `g.example` 時呼叫 `.split()` 拋出 `TypeError`。
+  6. **驗證**：新增第 25–28 組自動化測試，28 組全數 `PASSED`。
 
 **目前掌握的關鍵證據（使用者從手機貼回的紀錄）：**
 

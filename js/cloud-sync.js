@@ -60,28 +60,77 @@ LearnJP.CloudSync = (function () {
 
   function normalizeQuestion(raw, fallbackLevel, idPrefix) {
     if (!raw || typeof raw !== "object") return null;
-    const type = String(raw.type || "").trim().toLowerCase();
+    let type = String(raw.type || "").trim().toLowerCase();
+    if (type === "multiple_choice" || type === "multiple-choice" || type === "single_choice" || type === "mcq") {
+      type = "choice";
+    } else if (type === "reorder" || type === "sentence_builder" || type === "arrange" || type === "ordering") {
+      type = "builder";
+    } else if (type === "listen" || type === "audio") {
+      type = "listening";
+    } else if (!type) {
+      if (Array.isArray(raw.answerTiles) || Array.isArray(raw.correctOrder)) type = "builder";
+      else if (Array.isArray(raw.options) || Array.isArray(raw.choices)) type = "choice";
+    }
     if (type !== "choice" && type !== "listening" && type !== "builder") return null;
 
-    const prompt = String(raw.prompt || "").trim();
-    const explanation = String(raw.explanation || "").trim();
-    if (!prompt || !explanation) return null;
+    const prompt = String(raw.prompt || raw.question || raw.stem || "").trim();
+    if (!prompt) return null;
+    const explanation =
+      String(raw.explanation || raw.explain || raw.reason || raw.note || "").trim() ||
+      "請對照正確答案與句型用法。";
 
     const id = String(raw.id || "").trim() || (idPrefix || "q") + "-" + Math.random().toString(36).slice(2, 8);
-    const audioText = String(raw.audioText || "").trim();
+    const rawAudio = String(raw.audioText || raw.audio || raw.transcript || raw.script || "").trim();
+    const audioText = LearnJP.stripRuby ? LearnJP.stripRuby(rawAudio).trim() : rawAudio;
 
     if (type === "choice" || type === "listening") {
-      if (!Array.isArray(raw.options) || raw.options.length !== 4) return null;
-      const options = raw.options.map(function (o) { return String(o || "").trim(); });
+      let rawOpts = raw.options || raw.choices;
+      if (rawOpts && !Array.isArray(rawOpts) && typeof rawOpts === "object") {
+        rawOpts = ["A", "B", "C", "D"].map(function (k) { return rawOpts[k] || rawOpts[k.toLowerCase()]; }).filter(Boolean);
+      }
+      if (!Array.isArray(rawOpts) || rawOpts.length < 4) return null;
+      const options = rawOpts.slice(0, 4).map(function (o) { return String(o || "").trim(); });
       if (options.some(function (o) { return !o; })) return null;
-      const ans = Number(raw.answer);
+
+      const rawAns =
+        raw.answer !== undefined
+          ? raw.answer
+          : raw.correctIndex !== undefined
+          ? raw.correctIndex
+          : raw.answerIndex !== undefined
+          ? raw.answerIndex
+          : raw.correctAnswer;
+
+      let ans = -1;
+      if (typeof rawAns === "number" && Number.isInteger(rawAns) && rawAns >= 0 && rawAns <= 3) {
+        ans = rawAns;
+      } else if (typeof rawAns === "string") {
+        const s = rawAns.trim();
+        if (/^[0-3]$/.test(s)) {
+          ans = Number(s);
+        } else if (/^[A-Da-d]$/.test(s)) {
+          ans = s.toUpperCase().charCodeAt(0) - 65;
+        } else {
+          const cleanS = LearnJP.stripRuby ? LearnJP.stripRuby(s) : s;
+          ans = options.findIndex(function (o) {
+            const cleanO = LearnJP.stripRuby ? LearnJP.stripRuby(o) : o;
+            return o === s || cleanO === cleanS;
+          });
+        }
+      }
       if (!Number.isInteger(ans) || ans < 0 || ans > 3) return null;
+
+      let finalAudio = audioText;
+      if (!finalAudio && type === "listening" && raw.jpSentence) {
+        finalAudio = LearnJP.stripRuby ? LearnJP.stripRuby(String(raw.jpSentence)).trim() : String(raw.jpSentence).trim();
+      }
+      if (type === "listening" && !finalAudio) return null;
 
       const out = {
         id: id,
         type: type,
         prompt: prompt,
-        audioText: audioText || (type === "choice" ? options[ans] : ""),
+        audioText: finalAudio || (type === "choice" ? (LearnJP.stripRuby ? LearnJP.stripRuby(options[ans]) : options[ans]) : ""),
         options: options,
         answer: ans,
         explanation: explanation
@@ -96,13 +145,22 @@ LearnJP.CloudSync = (function () {
     }
 
     // builder
-    if (!Array.isArray(raw.answerTiles) || raw.answerTiles.length === 0) return null;
-    const answerTiles = raw.answerTiles.map(function (t) { return String(t || "").trim(); }).filter(Boolean);
+    const rawAnswerTiles = raw.answerTiles || raw.correctOrder || raw.answerOrder || raw.correctTiles;
+    const answerList = Array.isArray(rawAnswerTiles)
+      ? rawAnswerTiles
+      : typeof rawAnswerTiles === "string"
+      ? rawAnswerTiles.split(/[;；\s]+/)
+      : [];
+    const answerTiles = answerList.map(function (t) { return String(t || "").trim(); }).filter(Boolean);
     if (!answerTiles.length) return null;
 
-    let tiles = Array.isArray(raw.tiles)
-      ? raw.tiles.map(function (t) { return String(t || "").trim(); }).filter(Boolean)
+    const rawTiles = raw.tiles || raw.words || raw.fragments || raw.wordBank;
+    const tileList = Array.isArray(rawTiles)
+      ? rawTiles
+      : typeof rawTiles === "string"
+      ? rawTiles.split(/[;；\s]+/)
       : [];
+    let tiles = tileList.map(function (t) { return String(t || "").trim(); }).filter(Boolean);
 
     // Ensure tiles contains every element of answerTiles with at least matching multiplicity
     const tileCounts = {};
@@ -124,13 +182,14 @@ LearnJP.CloudSync = (function () {
       tiles = tiles.slice(1).concat(tiles.slice(0, 1));
     }
 
+    const cleanAnswerJoin = LearnJP.stripRuby ? LearnJP.stripRuby(answerTiles.join("")) : answerTiles.join("");
     return {
       id: id,
       type: "builder",
       prompt: prompt,
       tiles: tiles,
       answerTiles: answerTiles,
-      audioText: audioText || answerTiles.join(""),
+      audioText: audioText || cleanAnswerJoin,
       explanation: explanation
     };
   }
@@ -138,12 +197,12 @@ LearnJP.CloudSync = (function () {
   function normalizeFlashcard(raw, fallbackLevel) {
     if (!raw || typeof raw !== "object") return null;
     const lvl = LEVELS.indexOf(raw.level) !== -1 ? raw.level : (fallbackLevel || "beginner");
-    const word = String(raw.word || "").trim();
-    const reading = String(raw.reading || "").trim();
-    const meaning = String(raw.meaning || "").trim();
-    const exampleJp = String(raw.exampleJp || "").trim();
-    const exampleZh = String(raw.exampleZh || "").trim();
-    if (!word || !meaning || !exampleJp) return null;
+    const word = String(raw.word || raw.term || raw.jp || "").trim();
+    const reading = String(raw.reading || raw.kana || "").trim();
+    const meaning = String(raw.meaning || raw.translation || raw.zh || "").trim();
+    const exampleJp = String(raw.exampleJp || raw.example || raw.exampleSentence || "").trim() || word;
+    const exampleZh = String(raw.exampleZh || raw.exampleMeaning || raw.exampleTranslation || "").trim();
+    if (!word || !meaning) return null;
     return {
       id: String(raw.id || "").trim() || "fc-ext-" + Math.random().toString(36).slice(2, 8),
       level: lvl,
