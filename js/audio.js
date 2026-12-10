@@ -86,28 +86,80 @@ LearnJP.Audio = (function () {
     }) || null;
   }
 
-  function speak(jpText, slowOverride, skipMetric) {
+  // Unlock TTS after a real user gesture: Android Chrome can silently
+  // drop speechSynthesis.speak() calls made before any interaction.
+  function unlockTts() {
+    try {
+      getVoicesSafe();
+      if (window.speechSynthesis && typeof window.speechSynthesis.resume === "function") {
+        window.speechSynthesis.resume();
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  // onResult (optional 4th arg) is called once with {started:boolean, error?}:
+  // onstart -> started:true; onerror / 900ms without onstart -> started:false.
+  // Callers use it to detect a silently-blocked auto-play.
+  function speak(jpText, slowOverride, skipMetric, onResult) {
     const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
     if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
 
-    if (!skipMetric && LearnJP.Storage) {
-      const newlyClaimed = LearnJP.Storage.incrementDailyMetric("audioPlayed", 1);
-      if (newlyClaimed && newlyClaimed.length && LearnJP.App && typeof LearnJP.App.onQuestsClaimed === "function") {
-        LearnJP.App.onQuestsClaimed(newlyClaimed);
+    // Daily metrics must never be able to kill speech: guard them.
+    try {
+      if (!skipMetric && LearnJP.Storage) {
+        const newlyClaimed = LearnJP.Storage.incrementDailyMetric("audioPlayed", 1);
+        if (newlyClaimed && newlyClaimed.length && LearnJP.App && typeof LearnJP.App.onQuestsClaimed === "function") {
+          LearnJP.App.onQuestsClaimed(newlyClaimed);
+        }
       }
+    } catch (e) {
+      // ignore metric errors; speech must still play
     }
 
-    const useSlow =
-      typeof slowOverride === "boolean"
-        ? slowOverride
-        : Boolean(LearnJP.Storage && LearnJP.Storage.getState().prefs.slowAudio);
+    let useSlow = false;
+    try {
+      useSlow =
+        typeof slowOverride === "boolean"
+          ? slowOverride
+          : Boolean(LearnJP.Storage && LearnJP.Storage.getState().prefs.slowAudio);
+    } catch (e) {
+      useSlow = false;
+    }
+
+    let resultReported = false;
+    const reportResult = function (res) {
+      if (resultReported) return;
+      resultReported = true;
+      if (typeof onResult === "function") {
+        try {
+          onResult(res);
+        } catch (e) {
+          // ignore
+        }
+      }
+    };
 
     try {
       if (typeof window.speechSynthesis === "undefined" || typeof window.SpeechSynthesisUtterance === "undefined") {
         lastTtsError = "unsupported";
+        reportResult({ started: false, error: "unsupported" });
         return { supported: false, hasJaVoice: false, reason: "unsupported" };
       }
-      window.speechSynthesis.cancel();
+      if (typeof window.speechSynthesis.resume === "function") {
+        try {
+          window.speechSynthesis.resume();
+        } catch (e) {}
+      }
+      // Only cancel when something is actually playing/queued: an
+      // unconditional cancel() right before speak() can silence the new
+      // utterance on some Android Chrome builds.
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch (e) {}
       const utter = new window.SpeechSynthesisUtterance(cleanText);
       utter.lang = "ja-JP";
       utter.rate = useSlow ? 0.72 : 1.0;
@@ -118,16 +170,26 @@ LearnJP.Audio = (function () {
       lastTtsError = null;
       utter.onstart = function () {
         lastTtsError = null;
+        reportResult({ started: true });
       };
       utter.onerror = function (ev) {
         lastTtsError = (ev && ev.error) || "speech-error";
+        reportResult({ started: false, error: lastTtsError });
       };
       window.speechSynthesis.speak(utter);
+      // If nothing starts within 900ms (e.g. auto-play blocked without a
+      // user gesture), report it so the caller can tell the user to tap play.
+      if (typeof onResult === "function") {
+        setTimeout(function () {
+          reportResult({ started: false, error: "not-started" });
+        }, 900);
+      }
       // Still attempt to speak without a Japanese voice: a default voice
       // may still produce sound. Callers must check hasJaVoice/reason.
       return { supported: true, hasJaVoice: Boolean(jaVoice), reason: jaVoice ? "ok" : "no-ja-voice" };
     } catch (e) {
       lastTtsError = (e && e.message) || "speak-failed";
+      reportResult({ started: false, error: lastTtsError });
       return { supported: false, hasJaVoice: false, reason: "unsupported" };
     }
   }
@@ -405,6 +467,7 @@ LearnJP.Audio = (function () {
     playSfx: playSfx,
     getTtsStatus: getTtsStatus,
     checkTts: checkTts,
+    unlockTts: unlockTts,
     get lastTtsError() {
       return lastTtsError;
     },

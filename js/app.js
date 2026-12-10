@@ -3867,7 +3867,14 @@ LearnJP.App = (function () {
         qz.autoSpokenIndex = qz.index;
         setTimeout(function () {
           if (ui.quiz && ui.quiz.index === qz.index && !ui.quiz.finished) {
-            LearnJP.Audio.speak(q.audioText, undefined, true);
+            // Auto-play can be silently blocked without a user gesture on
+            // Android Chrome. If it never starts, tell the user to tap play
+            // (a tap is a gesture, so manual playback works).
+            LearnJP.Audio.speak(q.audioText, undefined, true, function (res) {
+              if (res && !res.started && ui.quiz && ui.quiz.index === qz.index && !ui.quiz.finished) {
+                showToast("🔇 自動播放沒出聲，請點一下「🔊 播放 / 重聽日語」來聽題目。");
+              }
+            });
           }
         }, 120);
       }
@@ -4287,6 +4294,15 @@ LearnJP.App = (function () {
 
   // ==================== Global Event Delegation ====================
   function bindEvents() {
+    // Prime TTS on the first real user interaction: Android Chrome can
+    // silently drop speak() calls made before any gesture (e.g. auto-play).
+    const unlockOnce = function () {
+      if (LearnJP.Audio && typeof LearnJP.Audio.unlockTts === "function") {
+        LearnJP.Audio.unlockTts();
+      }
+    };
+    document.addEventListener("pointerdown", unlockOnce);
+    document.addEventListener("keydown", unlockOnce);
     document.addEventListener("click", function (e) {
       const speakBtn = e.target.closest("[data-speak]");
       if (speakBtn) {
@@ -6364,6 +6380,20 @@ LearnJP.runSelfTest = function () {
       assert(window.speechSynthesis === origSpeechSynthesis, "speechSynthesis was not restored after stubbing");
       assert(window.SpeechSynthesisUtterance === origSpeechSynthesisUtterance, "SpeechSynthesisUtterance was not restored after stubbing");
     }
+
+    // 16. TTS hardening: a throwing daily-metric must not kill speech,
+    // and unlockTts() must not throw.
+    const origIncrement = LearnJP.Storage.incrementDailyMetric;
+    try {
+      LearnJP.Storage.incrementDailyMetric = function () {
+        throw new Error("metric boom");
+      };
+      const metricSafeSpeak = LearnJP.Audio.speak("こんにちは");
+      assert(metricSafeSpeak && metricSafeSpeak.supported === true, "speak() must still return supported:true when incrementDailyMetric throws");
+    } finally {
+      LearnJP.Storage.incrementDailyMetric = origIncrement;
+    }
+    LearnJP.Audio.unlockTts();
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");
