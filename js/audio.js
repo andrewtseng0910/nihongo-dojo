@@ -2,6 +2,7 @@ window.LearnJP = window.LearnJP || {};
 
 LearnJP.Audio = (function () {
   let audioCtx = null;
+  let lastTtsError = null;
 
   function getVoicesSafe() {
     try {
@@ -12,6 +13,65 @@ LearnJP.Audio = (function () {
       // ignore
     }
     return [];
+  }
+
+  // Warm up the voice list at load: Chrome loads voices asynchronously,
+  // so the first getVoices() call can return [] even when voices exist.
+  try {
+    getVoicesSafe();
+    if (typeof window.speechSynthesis !== "undefined" && window.speechSynthesis && typeof window.speechSynthesis.addEventListener === "function") {
+      window.speechSynthesis.addEventListener("voiceschanged", function () {
+        getVoicesSafe();
+      });
+    }
+  } catch (e) {
+    // ignore
+  }
+
+  function getTtsStatus() {
+    const supported =
+      typeof window.speechSynthesis !== "undefined" && typeof window.SpeechSynthesisUtterance !== "undefined";
+    const voices = supported ? getVoicesSafe() : [];
+    const jaVoices = voices
+      .filter(function (v) {
+        return v.lang && v.lang.toLowerCase().indexOf("ja") === 0;
+      })
+      .map(function (v) {
+        return v.name ? v.name + " (" + v.lang + ")" : String(v.lang);
+      });
+    return {
+      supported: supported,
+      voicesCount: voices.length,
+      jaVoices: jaVoices,
+      hasJaVoice: jaVoices.length > 0
+    };
+  }
+
+  // Wait up to ~2s for voices to load, then report the TTS status.
+  function checkTts() {
+    return new Promise(function (resolve) {
+      const first = getTtsStatus();
+      if (!first.supported || first.voicesCount > 0) {
+        resolve(getTtsStatus());
+        return;
+      }
+      let done = false;
+      const finish = function () {
+        if (!done) {
+          done = true;
+          resolve(getTtsStatus());
+        }
+      };
+      try {
+        if (window.speechSynthesis && typeof window.speechSynthesis.addEventListener === "function") {
+          window.speechSynthesis.addEventListener("voiceschanged", finish, { once: true });
+        }
+      } catch (e) {
+        // ignore
+      }
+      getVoicesSafe();
+      setTimeout(finish, 2000);
+    });
   }
 
   function findJapaneseVoice() {
@@ -28,7 +88,7 @@ LearnJP.Audio = (function () {
 
   function speak(jpText, slowOverride, skipMetric) {
     const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
-    if (!cleanText.trim()) return { supported: false, hasJaVoice: false };
+    if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
 
     if (!skipMetric && LearnJP.Storage) {
       const newlyClaimed = LearnJP.Storage.incrementDailyMetric("audioPlayed", 1);
@@ -44,7 +104,8 @@ LearnJP.Audio = (function () {
 
     try {
       if (typeof window.speechSynthesis === "undefined" || typeof window.SpeechSynthesisUtterance === "undefined") {
-        return { supported: false, hasJaVoice: false };
+        lastTtsError = "unsupported";
+        return { supported: false, hasJaVoice: false, reason: "unsupported" };
       }
       window.speechSynthesis.cancel();
       const utter = new window.SpeechSynthesisUtterance(cleanText);
@@ -54,17 +115,27 @@ LearnJP.Audio = (function () {
       if (jaVoice) {
         utter.voice = jaVoice;
       }
+      lastTtsError = null;
+      utter.onstart = function () {
+        lastTtsError = null;
+      };
+      utter.onerror = function (ev) {
+        lastTtsError = (ev && ev.error) || "speech-error";
+      };
       window.speechSynthesis.speak(utter);
-      return { supported: true, hasJaVoice: Boolean(jaVoice) };
+      // Still attempt to speak without a Japanese voice: a default voice
+      // may still produce sound. Callers must check hasJaVoice/reason.
+      return { supported: true, hasJaVoice: Boolean(jaVoice), reason: jaVoice ? "ok" : "no-ja-voice" };
     } catch (e) {
-      return { supported: false, hasJaVoice: false };
+      lastTtsError = (e && e.message) || "speak-failed";
+      return { supported: false, hasJaVoice: false, reason: "unsupported" };
     }
   }
 
   let activeAudioEl = null;
 
   function playTrack(track, slowOverride, skipMetric) {
-    if (!track) return { mode: "none", supported: false };
+    if (!track) return { mode: "none", supported: false, reason: "unsupported" };
     if (activeAudioEl) {
       try {
         activeAudioEl.pause();
@@ -93,13 +164,13 @@ LearnJP.Audio = (function () {
             LearnJP.App.onQuestsClaimed(newlyClaimed);
           }
         }
-        return { mode: "recorded", supported: true };
+        return { mode: "recorded", supported: true, reason: "ok" };
       } catch (e) {
         // fallback to TTS below
       }
     }
     const ttsRes = speak(track.ttsText || "", slowOverride, skipMetric);
-    return { mode: "tts", supported: ttsRes.supported, hasJaVoice: ttsRes.hasJaVoice };
+    return { mode: "tts", supported: ttsRes.supported, hasJaVoice: ttsRes.hasJaVoice, reason: ttsRes.reason };
   }
 
   function playSfx(type) {
@@ -332,6 +403,11 @@ LearnJP.Audio = (function () {
     speak: speak,
     playTrack: playTrack,
     playSfx: playSfx,
+    getTtsStatus: getTtsStatus,
+    checkTts: checkTts,
+    get lastTtsError() {
+      return lastTtsError;
+    },
     isSpeechRecognitionSupported: isSpeechRecognitionSupported,
     normalizeJapaneseText: normalizeJapaneseText,
     compareJapaneseSpeech: compareJapaneseSpeech,

@@ -33,6 +33,8 @@ LearnJP.App = (function () {
     aiStartTime: 0,
     pendingAiCallback: null,
     aiDiag: null,
+    ttsNoJaVoiceWarned: false,
+    ttsDiag: null,
     syncing: false,
     lastSyncCode: "",
     countdownTimer: null,
@@ -175,6 +177,28 @@ LearnJP.App = (function () {
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
     }, 3200);
+  }
+
+  // Warn once per session when TTS works but no Japanese voice was found.
+  function warnTtsNoJaVoiceOnce() {
+    if (ui.ttsNoJaVoiceWarned) return;
+    ui.ttsNoJaVoiceWarned = true;
+    showToast("⚠️ 未偵測到日文語音：請到手機「設定 > 系統 > 語言 > 文字轉語音」，用 Google 文字轉語音安裝日文語音。");
+  }
+
+  // Handle a speak()/playTrack() result from a manual tap. Returns false
+  // when nothing could be played. Auto-play paths do not call this, so
+  // the user is not spammed with toasts.
+  function handleSpeakResult(res) {
+    if (!res) return false;
+    if (!res.supported) {
+      showToast("⚠️ 此瀏覽器不支援語音朗讀，請改用 Chrome 或 Edge 開啟。");
+      return false;
+    }
+    if (res.mode === "tts" || res.mode === undefined) {
+      if (!res.hasJaVoice) warnTtsNoJaVoiceOnce();
+    }
+    return true;
   }
 
   function onQuestsClaimed(quests) {
@@ -2638,6 +2662,25 @@ LearnJP.App = (function () {
       "</div>" +
       "</div>" +
       "</section>" +
+      // Section 2b: TTS Diagnostics
+      '<section class="card col-6">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">🔊 語音朗讀檢查</h2>' +
+      "</div>" +
+      '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">聽力或朗讀沒聲音時，先在這裡檢查：瀏覽器有沒有支援語音朗讀、有沒有偵測到日文語音。</p>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
+      '<button type="button" class="btn btn-primary" data-action="check-tts">🔍 檢查語音朗讀</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="test-tts-speak">🔊 試聽一句日文</button>' +
+      "</div>" +
+      (ui.ttsDiag
+        ? '<div class="ai-diag-box ' +
+          LearnJP.escapeHtml(ui.ttsDiag.type || "info") +
+          '">' +
+          LearnJP.escapeHtml(ui.ttsDiag.text) +
+          "</div>"
+        : "") +
+      '<p style="margin:0;font-size:0.82rem;color:var(--text-muted)">若顯示沒有日文語音：Android 請到「設定 > 系統 > 語言 > 文字轉語音」，選擇 Google 文字轉語音並安裝日文語音；iPhone 請確認系統已加入日文語音。建議使用 Chrome 或 Edge 開啟。</p>' +
+      "</section>" +
       // Section 3: Cross-device Progress Sync Code & Backup
       '<section class="card col-12">' +
       '<div class="card-title-row">' +
@@ -4248,7 +4291,7 @@ LearnJP.App = (function () {
       const speakBtn = e.target.closest("[data-speak]");
       if (speakBtn) {
         e.stopPropagation();
-        LearnJP.Audio.speak(speakBtn.getAttribute("data-speak"));
+        handleSpeakResult(LearnJP.Audio.speak(speakBtn.getAttribute("data-speak")));
         updateHeader();
         return;
       }
@@ -4350,9 +4393,17 @@ LearnJP.App = (function () {
           }
           const track = LearnJP.MockExamData && LearnJP.MockExamData.audioTracks[q.audioTrackId];
           if (track) {
+            // Play first: only count the play when sound could actually start.
+            // A silent failed play must not consume one of the 2 allowed plays.
+            const playRes = LearnJP.Audio.playTrack(track);
+            if (!playRes || !playRes.supported) {
+              showToast("⚠️ 此瀏覽器不支援語音朗讀，請改用 Chrome 或 Edge 開啟。本次不計入播放次數。");
+              updateHeader();
+              return;
+            }
+            if (playRes.mode === "tts" && !playRes.hasJaVoice) warnTtsNoJaVoiceOnce();
             ui.mock.playsUsed[qid] = used + 1;
             persistMockDraftNow();
-            LearnJP.Audio.playTrack(track);
             updateHeader();
             renderCurrentView();
           }
@@ -4848,6 +4899,30 @@ LearnJP.App = (function () {
             xpReward: 40,
             questions: expQs.slice(0, 5)
           });
+          return;
+        }
+        if (act === "check-tts") {
+          ui.ttsDiag = { type: "info", text: "🔍 檢查語音朗讀中⋯⋯" };
+          renderCurrentView();
+          if (LearnJP.Audio && typeof LearnJP.Audio.checkTts === "function") {
+            LearnJP.Audio.checkTts().then(function (st) {
+              if (!st.supported) {
+                ui.ttsDiag = { type: "error", text: "❌ 此瀏覽器不支援語音朗讀，請改用 Chrome 或 Edge 開啟。" };
+              } else if (!st.hasJaVoice) {
+                ui.ttsDiag = { type: "error", text: "⚠️ 已支援語音朗讀，但沒有偵測到日文語音（共 " + st.voicesCount + " 個語音）。請安裝日文語音後再試一次。" };
+              } else {
+                ui.ttsDiag = { type: "ok", text: "✅ 語音朗讀正常：共 " + st.voicesCount + " 個語音，日文語音：" + st.jaVoices.join("、") };
+              }
+              renderCurrentView();
+            });
+          } else {
+            ui.ttsDiag = { type: "error", text: "❌ 無法檢查語音朗讀，請重新整理頁面再試。" };
+            renderCurrentView();
+          }
+          return;
+        }
+        if (act === "test-tts-speak") {
+          handleSpeakResult(LearnJP.Audio.speak("おはようございます。きょうもげんきですね。", undefined, true));
           return;
         }
         if (act === "sync-cloud-now" && LearnJP.CloudSync) {
@@ -6246,6 +6321,49 @@ LearnJP.runSelfTest = function () {
       window.webkitSpeechRecognition = origWebkitSR;
     }
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
+    // 15. TTS diagnostics: status object, empty speak, stubbed speechSynthesis, playTrack(null)
+    const ttsStatus = LearnJP.Audio.getTtsStatus();
+    assert(ttsStatus && typeof ttsStatus.supported === "boolean", "getTtsStatus() must return an object with a boolean supported field");
+    assert(Array.isArray(ttsStatus.jaVoices), "getTtsStatus() must return a jaVoices array");
+    assert(LearnJP.Audio.speak("").supported === false, "speak('') must return supported:false");
+    assert(LearnJP.Audio.playTrack(null).mode === "none", "playTrack(null) must return mode 'none'");
+    const origSpeechSynthesis = window.speechSynthesis;
+    const origSpeechSynthesisUtterance = window.SpeechSynthesisUtterance;
+    const origSSDesc = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const origSUDesc = Object.getOwnPropertyDescriptor(window, "SpeechSynthesisUtterance");
+    try {
+      try {
+        Object.defineProperty(window, "speechSynthesis", { value: undefined, configurable: true });
+      } catch (e) {
+        window.speechSynthesis = undefined;
+      }
+      try {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", { value: undefined, configurable: true });
+      } catch (e) {
+        window.SpeechSynthesisUtterance = undefined;
+      }
+      const stubbedSpeak = LearnJP.Audio.speak("こんにちは");
+      assert(stubbedSpeak && stubbedSpeak.supported === false, "speak() with speechSynthesis stubbed as undefined must return supported:false");
+    } finally {
+      if (origSSDesc) {
+        Object.defineProperty(window, "speechSynthesis", origSSDesc);
+      } else {
+        try {
+          delete window.speechSynthesis;
+        } catch (e) {}
+      }
+      if (origSUDesc) {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", origSUDesc);
+      } else {
+        try {
+          delete window.SpeechSynthesisUtterance;
+        } catch (e) {}
+      }
+      // Sanity: the real speechSynthesis object must be visible again.
+      assert(window.speechSynthesis === origSpeechSynthesis, "speechSynthesis was not restored after stubbing");
+      assert(window.SpeechSynthesisUtterance === origSpeechSynthesisUtterance, "SpeechSynthesisUtterance was not restored after stubbing");
+    }
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");
