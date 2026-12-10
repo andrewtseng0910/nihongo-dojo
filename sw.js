@@ -1,4 +1,4 @@
-const CACHE_NAME = "nihongo-dojo-v17";
+const CACHE_NAME = "nihongo-dojo-v18";
 
 const APP_SHELL_FILES = [
   "./",

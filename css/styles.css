@@ -104,6 +104,7 @@ html, body {
   font-family: var(--font-sans);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
 }
 
 button, input, select {
@@ -228,6 +229,10 @@ ruby rt {
 
 .level-pill.active[data-level="advanced"] {
   background: var(--lvl-advanced);
+  color: #fff;
+}
+
+.level-pill.active:hover {
   color: #fff;
 }
 
@@ -376,6 +381,8 @@ ruby rt {
   border-radius: var(--radius-lg);
   padding: 20px 22px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-title-row {
@@ -2248,6 +2255,8 @@ ruby rt {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tb-section {
@@ -2364,8 +2373,12 @@ ruby rt {
    Responsive Breakpoints
    ========================================================= */
 @media (max-width: 960px) {
-  .kana-layout, .textbook-shell {
-    grid-template-columns: 1fr;
+  .kana-layout, .textbook-shell, .kanji-layout, .mock-exam-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kana-layout > *, .textbook-shell > *, .kanji-layout > *, .mock-exam-layout > *, .bento-grid > * {
+    min-width: 0;
+    max-width: 100%;
   }
   .kana-inspector, .tb-chapter-list {
     position: static;
@@ -2379,10 +2392,96 @@ ruby rt {
 }
 
 @media (max-width: 919px) {
+  /* Compact, non-sticky mobile app bar (3 tidy rows instead of 5 sticky rows) */
+  .app-header {
+    position: static;
+    min-height: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 7px 6px;
+    padding: 10px 12px;
+    box-shadow: 0 2px 10px rgba(30, 36, 48, 0.05);
+  }
+  .header-level-wrap,
+  .header-controls {
+    display: contents;
+  }
+  /* Row 1: Brand + Streak + XP + Theme */
+  .brand {
+    order: 1;
+    margin-right: auto;
+    gap: 8px;
+    font-size: 1rem;
+  }
+  .brand-logo {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    font-size: 1rem;
+    box-shadow: 0 2px 8px rgba(224, 79, 62, 0.22);
+  }
+  .brand-sub {
+    display: none;
+  }
+  .stat-chip.streak {
+    order: 2;
+    padding: 4px 8px;
+    font-size: 0.76rem;
+    gap: 3px;
+  }
+  .stat-chip.xp {
+    order: 3;
+    padding: 4px 8px;
+    font-size: 0.76rem;
+    gap: 3px;
+  }
+  #btn-toggle-theme {
+    order: 4;
+    padding: 4px 8px;
+    font-size: 0.8rem;
+  }
+  /* Row 2: Full-width balanced 3-segment JLPT level switcher */
+  .level-switcher {
+    order: 5;
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 3px;
+    gap: 3px;
+  }
+  .level-pill {
+    padding: 6px 4px;
+    font-size: 0.74rem;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Row 3: Compact utility pills (Furigana, Slow, Placement, Cloud) */
+  #btn-toggle-furigana { order: 6; }
+  #btn-toggle-slow { order: 7; }
+  #btn-open-placement { order: 8; }
+  #btn-cloud-status { order: 9; }
+  #btn-toggle-furigana,
+  #btn-toggle-slow,
+  #btn-open-placement,
+  #btn-cloud-status {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 5px 8px;
+    font-size: 0.75rem;
+    border-radius: var(--radius-pill);
+    gap: 4px;
+    min-width: 0;
+  }
+
   .app-shell {
     flex-direction: column;
-    /* Bottom nav is now two rows tall (up to ~114px with enlarged text). */
-    padding-bottom: calc(124px + env(safe-area-inset-bottom, 0px));
+    /* Bottom nav is two compact rows tall (~96px + safe area). */
+    padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
   }
   .main-nav {
     position: fixed;
@@ -2394,22 +2493,30 @@ ruby rt {
     /* Two rows of 5: every function is visible at once, no horizontal
        scrolling at all, even with enlarged system text. */
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 0;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
     overflow-x: hidden;
-    padding: 4px 2px calc(4px + env(safe-area-inset-bottom, 0px));
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px));
     border-right: none;
     border-top: 1px solid var(--border);
-    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 -6px 20px rgba(30, 36, 48, 0.08);
+  }
+  [data-theme="dark"] .main-nav {
+    background: rgba(29, 34, 48, 0.94);
+    box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.35);
   }
   .nav-item {
     flex: 1 1 auto;
     min-width: 0;
     flex-direction: column;
-    gap: 1px;
-    padding: 5px 0;
-    font-size: 0.6rem;
-    line-height: 1.2;
+    gap: 2px;
+    padding: 5px 2px;
+    border-radius: 10px;
+    font-size: 0.64rem;
+    line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
     text-align: center;
@@ -2418,20 +2525,314 @@ ruby rt {
   }
   .nav-icon {
     font-size: 1.05rem;
+    line-height: 1.1;
     width: auto;
   }
   .nav-badge {
     position: absolute;
-    top: 0;
-    right: 6px;
+    top: 1px;
+    right: 4px;
     margin-left: 0;
-    padding: 0 3px;
-    font-size: 0.55rem;
+    padding: 1px 4px;
+    font-size: 0.54rem;
+    line-height: 1.2;
   }
   .nav-footer-note {
     display: none;
   }
   .main-content {
-    padding: 18px 14px 36px;
+    padding: 14px 12px 24px;
+  }
+
+  /* Keep toast above the fixed bottom nav on mobile */
+  .toast-container {
+    bottom: calc(106px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    right: 12px;
+    align-items: center;
+  }
+  .toast {
+    width: 100%;
+    max-width: 420px;
+    text-align: center;
+    font-size: 0.84rem;
+  }
+
+  /* Textbook: horizontal scrollable chapter strip so lesson content shows immediately */
+  .tb-chapter-list {
+    flex-direction: row;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    gap: 8px;
+    padding: 2px 2px 6px;
+    scrollbar-width: thin;
+  }
+  .tb-chapter-btn {
+    flex: 0 0 auto;
+    width: 210px;
+    padding: 9px 11px;
+    scroll-snap-align: start;
+  }
+  .tb-table-wrap {
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tb-table {
+    min-width: 420px;
+    font-size: 0.84rem;
+  }
+  .tb-table th, .tb-table td {
+    padding: 8px 10px;
+  }
+
+  /* Mock exam topbar sticks near top since app-header scrolls naturally */
+  .mock-topbar {
+    top: 8px;
+    padding: 12px 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .bento-grid {
+    gap: 12px;
+  }
+  .card {
+    padding: 15px 14px;
+    border-radius: 16px;
+  }
+  .card-title-row {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card-title {
+    font-size: 1.02rem;
+  }
+  .section-header {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .section-title {
+    font-size: 1.24rem;
+    line-height: 1.3;
+  }
+  .section-desc {
+    font-size: 0.84rem;
+    line-height: 1.5;
+  }
+
+  /* Dashboard Welcome Banner: symmetrical 2-col quick action grid + full-width goal box */
+  .welcome-banner {
+    gap: 14px;
+  }
+  .welcome-meta {
+    min-width: 0;
+    width: 100%;
+  }
+  .welcome-title {
+    font-size: 1.2rem;
+    line-height: 1.35;
+  }
+  .welcome-sub {
+    font-size: 0.85rem;
+  }
+  .welcome-meta > div {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px !important;
+  }
+  .welcome-meta > div .btn-sm {
+    width: 100%;
+    padding: 8px 6px;
+    font-size: 0.75rem;
+    line-height: 1.25;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+  }
+  .goal-box {
+    min-width: 0;
+    width: 100%;
+    padding: 12px 14px;
+  }
+
+  /* Prevent single-column card grids from overflowing narrow phones */
+  .units-grid,
+  .daily-levels-grid,
+  .vocab-preview-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .unit-actions .btn {
+    flex: 1 1 auto;
+    padding: 9px 10px;
+    font-size: 0.84rem;
+  }
+
+  /* Clean pill-wrapping subtabs with zero mid-word vertical breaks */
+  .subtabs {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 5px;
+    padding: 4px;
+  }
+  .subtab-btn {
+    flex: 1 1 auto;
+    white-space: nowrap;
+    text-align: center;
+    padding: 7px 10px;
+    font-size: 0.8rem;
+  }
+
+  /* Flashcards & Mistake Notebook */
+  .flashcard-stage {
+    margin-top: 12px;
+  }
+  .flashcard-scene {
+    height: 295px;
+  }
+  .flashcard-face {
+    padding: 18px 16px;
+  }
+  .fc-word {
+    font-size: 1.9rem;
+  }
+  .fc-meaning {
+    font-size: 1.22rem;
+  }
+  .flashcard-srs-bar {
+    gap: 6px;
+  }
+  .flashcard-srs-bar .btn {
+    padding: 9px 6px;
+    font-size: 0.78rem;
+  }
+  .mistake-item {
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 13px;
+  }
+
+  /* Kana & Kanji views */
+  .kana-bridge-banner {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .kana-toolbar {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .kana-col-headers,
+  .kana-grid-5 {
+    gap: 5px;
+  }
+  .kana-cell {
+    padding: 7px 3px;
+    border-radius: 10px;
+  }
+  .kana-char {
+    font-size: 1.35rem;
+  }
+  .kana-char-sub {
+    font-size: 0.8rem;
+  }
+  .kanji-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .kanji-cell-char {
+    font-size: 1.45rem;
+  }
+
+  /* Cloud stats: 3 balanced columns in 1 row instead of 2+1 */
+  .cloud-stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cloud-stat-box {
+    padding: 10px 6px;
+  }
+  .cloud-stat-num {
+    font-size: 1.22rem;
+  }
+  .cloud-stat-label {
+    font-size: 0.72rem;
+  }
+
+  /* Mock Exam */
+  .mock-threshold-box {
+    min-width: 0;
+    width: 100%;
+  }
+  .mock-palette {
+    grid-template-columns: repeat(6, 1fr);
+    gap: 5px;
+  }
+  .date-preview-bar {
+    padding: 12px 14px;
+  }
+
+  /* Modals & Quiz Engine — keep close button always visible! */
+  .modal-backdrop {
+    padding: 10px;
+  }
+  .modal-dialog {
+    padding: 16px 15px;
+    gap: 12px;
+    border-radius: 18px;
+    max-height: 92dvh;
+  }
+  .modal-top {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .modal-top > [data-action="close-quiz"],
+  .modal-top > [data-close-modal] {
+    margin-left: auto;
+  }
+  .quiz-progress-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  #quiz-modal-title {
+    white-space: normal !important;
+    font-size: 0.94rem;
+    line-height: 1.3;
+    flex: 1 1 100%;
+  }
+  .quiz-progress-wrap .progress-track {
+    flex: 1;
+    min-width: 80px;
+  }
+  .quiz-question-prompt {
+    font-size: 1.02rem;
+    line-height: 1.45;
+  }
+  .quiz-jp-box {
+    padding: 13px 14px;
+    font-size: 1.15rem;
+    line-height: 1.75;
+  }
+  .quiz-option {
+    padding: 11px 13px;
+    font-size: 0.94rem;
+    gap: 10px;
+  }
+  .listening-box {
+    padding: 14px 12px;
+  }
+  .shadow-card {
+    padding: 15px 14px;
+  }
+  .shadow-jp {
+    font-size: 1.3rem;
+  }
+  .end-deck-banner {
+    padding: 13px 14px;
   }
 }

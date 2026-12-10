@@ -2666,7 +2666,7 @@ LearnJP.App = (function () {
       '<section class="card col-6">' +
       '<div class="card-title-row">' +
       '<h2 class="card-title">🔊 語音朗讀檢查</h2>' +
-      '<span class="badge badge-neutral">v17</span>' +
+      '<span class="badge badge-neutral">v18</span>' +
       "</div>" +
       '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">聽力或朗讀沒聲音時，先在這裡檢查：瀏覽器有沒有支援語音朗讀、有沒有偵測到日文語音，或直接試聽網路語音備援。</p>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
