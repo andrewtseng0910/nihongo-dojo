@@ -34,6 +34,166 @@ LearnJP.Storage = (function () {
     return formatLocalDate(d);
   }
 
+  function isValidDateStr(s) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
+  }
+
+  function roundEase(val) {
+    return Math.round(Math.min(3.2, Math.max(1.3, val)) * 100) / 100;
+  }
+
+  function normalizeSrsEntry(raw, refDateStr, todayStr) {
+    if (!raw) return null;
+    const today = isValidDateStr(todayStr) ? todayStr : getTodayStr(0);
+    const baseDate = isValidDateStr(refDateStr) ? refDateStr : today;
+
+    if (typeof raw === "string") {
+      if (raw === "again") {
+        return {
+          rating: "again",
+          lastReviewedAt: baseDate,
+          intervalDays: 1,
+          ease: 2.3,
+          nextDueAt: today,
+          reviewCount: 1,
+          lapses: 1,
+          consecutiveLapses: 1
+        };
+      }
+      if (raw === "good") {
+        return {
+          rating: "good",
+          lastReviewedAt: baseDate,
+          intervalDays: 3,
+          ease: 2.5,
+          nextDueAt: addDays(baseDate, 3),
+          reviewCount: 1,
+          lapses: 0,
+          consecutiveLapses: 0
+        };
+      }
+      if (raw === "easy") {
+        return {
+          rating: "easy",
+          lastReviewedAt: baseDate,
+          intervalDays: 7,
+          ease: 2.65,
+          nextDueAt: addDays(baseDate, 7),
+          reviewCount: 1,
+          lapses: 0,
+          consecutiveLapses: 0
+        };
+      }
+      return null;
+    }
+
+    if (typeof raw === "object" && !Array.isArray(raw)) {
+      const rating = raw.rating === "again" || raw.rating === "good" || raw.rating === "easy" ? raw.rating : "good";
+      const lastReviewedAt = isValidDateStr(raw.lastReviewedAt) ? raw.lastReviewedAt : baseDate;
+      const intervalDays =
+        Number.isFinite(raw.intervalDays) && raw.intervalDays >= 1 ? Math.round(raw.intervalDays) : 1;
+      const ease = Number.isFinite(raw.ease) ? roundEase(raw.ease) : 2.5;
+      const nextDueAt = isValidDateStr(raw.nextDueAt) ? raw.nextDueAt : addDays(lastReviewedAt, intervalDays);
+      const reviewCount =
+        Number.isFinite(raw.reviewCount) && raw.reviewCount >= 1 ? Math.round(raw.reviewCount) : 1;
+      const lapses = Number.isFinite(raw.lapses) && raw.lapses >= 0 ? Math.round(raw.lapses) : 0;
+      const consecutiveLapses =
+        Number.isFinite(raw.consecutiveLapses) && raw.consecutiveLapses >= 0
+          ? Math.round(raw.consecutiveLapses)
+          : rating === "again"
+          ? Math.max(1, lapses)
+          : 0;
+
+      return {
+        rating: rating,
+        lastReviewedAt: lastReviewedAt,
+        intervalDays: intervalDays,
+        ease: ease,
+        nextDueAt: nextDueAt,
+        reviewCount: reviewCount,
+        lapses: lapses,
+        consecutiveLapses: consecutiveLapses
+      };
+    }
+
+    return null;
+  }
+
+  function normalizeCardMasteryMap(rawMap, refDateStr) {
+    const out = {};
+    if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+    const today = getTodayStr(0);
+    Object.keys(rawMap).forEach(function (cardId) {
+      const entry = normalizeSrsEntry(rawMap[cardId], refDateStr, today);
+      if (entry) {
+        out[cardId] = entry;
+      }
+    });
+    return out;
+  }
+
+  function computeNextSrs(prevEntry, rating, todayStr) {
+    const today = isValidDateStr(todayStr) ? todayStr : getTodayStr(0);
+    const prev = prevEntry && typeof prevEntry === "object" ? prevEntry : null;
+    const prevEase = prev && Number.isFinite(prev.ease) ? prev.ease : 2.5;
+    const prevInterval = prev && Number.isFinite(prev.intervalDays) ? prev.intervalDays : 0;
+    const prevReviews = prev && Number.isFinite(prev.reviewCount) ? prev.reviewCount : 0;
+    const prevLapses = prev && Number.isFinite(prev.lapses) ? prev.lapses : 0;
+    const prevConsec = prev && Number.isFinite(prev.consecutiveLapses) ? prev.consecutiveLapses : 0;
+
+    let safeRating = rating === "again" || rating === "good" || rating === "easy" ? rating : "good";
+    let intervalDays = 1;
+    let ease = prevEase;
+    let lapses = prevLapses;
+    let consecutiveLapses = 0;
+
+    if (safeRating === "again") {
+      intervalDays = 1;
+      ease = roundEase(prevEase - 0.2);
+      lapses = prevLapses + 1;
+      consecutiveLapses = prevConsec + 1;
+    } else if (safeRating === "good") {
+      if (prevReviews === 0 || prevInterval <= 1) {
+        intervalDays = 3;
+      } else if (prevInterval <= 3) {
+        intervalDays = 7;
+      } else if (prevInterval <= 7) {
+        intervalDays = 14;
+      } else if (prevInterval <= 14) {
+        intervalDays = 30;
+      } else {
+        intervalDays = Math.min(365, Math.max(prevInterval + 1, Math.round(prevInterval * prevEase)));
+      }
+      ease = roundEase(prevEase);
+      lapses = prevLapses;
+      consecutiveLapses = 0;
+    } else {
+      ease = roundEase(prevEase + 0.15);
+      if (prevReviews === 0 || prevInterval < 3) {
+        intervalDays = 7;
+      } else if (prevInterval < 7) {
+        intervalDays = 14;
+      } else if (prevInterval < 14) {
+        intervalDays = 30;
+      } else {
+        intervalDays = Math.min(365, Math.max(30, Math.round(prevInterval * ease * 1.3)));
+      }
+      lapses = prevLapses;
+      consecutiveLapses = 0;
+    }
+
+    return {
+      rating: safeRating,
+      lastReviewedAt: today,
+      intervalDays: intervalDays,
+      ease: ease,
+      nextDueAt: addDays(today, intervalDays),
+      reviewCount: prevReviews + 1,
+      lapses: lapses,
+      consecutiveLapses: consecutiveLapses
+    };
+  }
+
   function createDefaultState() {
     return {
       level: "beginner",
@@ -66,7 +226,7 @@ LearnJP.Storage = (function () {
       completedUnits: parsed.completedUnits && typeof parsed.completedUnits === "object" ? parsed.completedUnits : {},
       completedChapters: parsed.completedChapters && typeof parsed.completedChapters === "object" ? parsed.completedChapters : {},
       dailyHistory: parsed.dailyHistory && typeof parsed.dailyHistory === "object" ? parsed.dailyHistory : {},
-      cardMastery: parsed.cardMastery && typeof parsed.cardMastery === "object" ? parsed.cardMastery : {},
+      cardMastery: normalizeCardMasteryMap(parsed.cardMastery, parsed.lastActiveDate || getTodayStr(0)),
       mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
       prefs: {
         showFurigana: parsed.prefs && typeof parsed.prefs.showFurigana === "boolean" ? parsed.prefs.showFurigana : true,
@@ -267,12 +427,54 @@ LearnJP.Storage = (function () {
     return newlyClaimed;
   }
 
-  function setCardMastery(cardId, rating) {
+  function getCardSrs(cardId) {
     const s = load();
-    s.cardMastery[cardId] = rating;
-    const newlyClaimed = incrementDailyMetric("cardsReviewed", 1);
-    save();
+    const raw = s.cardMastery[cardId];
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      const migrated = normalizeSrsEntry(raw, s.lastActiveDate || getTodayStr(0), getTodayStr(0));
+      if (migrated) {
+        s.cardMastery[cardId] = migrated;
+        save();
+      }
+      return migrated;
+    }
+    return raw;
+  }
+
+  function isCardDue(cardId, todayOverride) {
+    const srs = getCardSrs(cardId);
+    if (!srs || !srs.nextDueAt) return false;
+    const today = isValidDateStr(todayOverride) ? todayOverride : getTodayStr(0);
+    return srs.nextDueAt <= today;
+  }
+
+  function previewCardIntervals(cardId, todayOverride) {
+    const srs = getCardSrs(cardId);
+    const today = isValidDateStr(todayOverride) ? todayOverride : getTodayStr(0);
+    return {
+      again: computeNextSrs(srs, "again", today).intervalDays,
+      good: computeNextSrs(srs, "good", today).intervalDays,
+      easy: computeNextSrs(srs, "easy", today).intervalDays
+    };
+  }
+
+  function reviewCard(cardId, rating, todayOverride) {
+    const s = load();
+    const today = isValidDateStr(todayOverride) ? todayOverride : getTodayStr(0);
+    const prev = getCardSrs(cardId);
+    s.cardMastery[cardId] = computeNextSrs(prev, rating, today);
+    let newlyClaimed = [];
+    if (!todayOverride || today === getTodayStr(0)) {
+      newlyClaimed = incrementDailyMetric("cardsReviewed", 1);
+    } else {
+      save();
+    }
     return newlyClaimed;
+  }
+
+  function setCardMastery(cardId, rating, todayOverride) {
+    return reviewCard(cardId, rating, todayOverride);
   }
 
   function addMistake(question, level, source) {
@@ -361,6 +563,10 @@ LearnJP.Storage = (function () {
     recordUnitCompletion: recordUnitCompletion,
     recordChapterCompletion: recordChapterCompletion,
     recordDailyCompletion: recordDailyCompletion,
+    getCardSrs: getCardSrs,
+    isCardDue: isCardDue,
+    previewCardIntervals: previewCardIntervals,
+    reviewCard: reviewCard,
     setCardMastery: setCardMastery,
     addMistake: addMistake,
     resolveMistake: resolveMistake,

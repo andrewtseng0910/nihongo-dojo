@@ -4,7 +4,7 @@ LearnJP.App = (function () {
   const ui = {
     view: "dashboard",
     flashcardSubtab: "cards",
-    flashcardFilter: "all",
+    flashcardFilter: "due",
     flashcardIndex: 0,
     flashcardFlipped: false,
     kanaCategory: "seion",
@@ -63,9 +63,11 @@ LearnJP.App = (function () {
     ) {
       return;
     }
+    const level = LearnJP.Storage.getState().level;
+    const buckets = getFlashcardBuckets(level);
     const cards = getFilteredFlashcards();
-    if (cards.length === 0 || ui.flashcardIndex >= Math.max(0, cards.length - 5)) {
-      LearnJP.AiGenerator.prefetchFlashcards(LearnJP.Storage.getState().level);
+    if (buckets.newCards.length <= 3 || (ui.flashcardFilter === "all" && ui.flashcardIndex >= Math.max(0, cards.length - 5))) {
+      LearnJP.AiGenerator.prefetchFlashcards(level);
     }
   }
 
@@ -276,22 +278,86 @@ LearnJP.App = (function () {
     ui.countdownTimer = setInterval(tick, 1000);
   }
 
+  function getFlashcardBuckets(level, todayOverride) {
+    const state = LearnJP.Storage.getState();
+    const targetLevel = level || state.level;
+    const todayStr = todayOverride || LearnJP.Storage.getTodayStr(0);
+    const allCards = LearnJP.CourseData.flashcards.filter(function (c) {
+      return c.level === targetLevel;
+    });
+
+    const due = [];
+    const newCards = [];
+    const todayAgain = [];
+    const learning = [];
+    const mastered = [];
+    let reviewedTodayCount = 0;
+    let nextUpcomingDate = null;
+    let nextUpcomingCount = 0;
+
+    allCards.forEach(function (c) {
+      const srs = LearnJP.Storage.getCardSrs(c.id);
+      if (!srs) {
+        newCards.push(c);
+        return;
+      }
+      if (srs.lastReviewedAt === todayStr) {
+        reviewedTodayCount += 1;
+        if (srs.rating === "again") {
+          todayAgain.push(c);
+        }
+      }
+      if (srs.nextDueAt && srs.nextDueAt <= todayStr) {
+        due.push(c);
+      } else if (srs.nextDueAt && srs.nextDueAt > todayStr) {
+        if (!nextUpcomingDate || srs.nextDueAt < nextUpcomingDate) {
+          nextUpcomingDate = srs.nextDueAt;
+          nextUpcomingCount = 1;
+        } else if (srs.nextDueAt === nextUpcomingDate) {
+          nextUpcomingCount += 1;
+        }
+      }
+      if (srs.intervalDays <= 3 || srs.consecutiveLapses > 0) {
+        learning.push(c);
+      }
+      if (srs.intervalDays >= 7 && srs.consecutiveLapses === 0) {
+        mastered.push(c);
+      }
+    });
+
+    due.sort(function (a, b) {
+      const sA = LearnJP.Storage.getCardSrs(a.id);
+      const sB = LearnJP.Storage.getCardSrs(b.id);
+      if (sA.nextDueAt !== sB.nextDueAt) {
+        return sA.nextDueAt < sB.nextDueAt ? -1 : 1;
+      }
+      return (sB.consecutiveLapses || 0) - (sA.consecutiveLapses || 0);
+    });
+
+    return {
+      todayStr: todayStr,
+      all: allCards,
+      due: due,
+      newCards: newCards,
+      todayAgain: todayAgain,
+      learning: learning,
+      mastered: mastered,
+      reviewedTodayCount: reviewedTodayCount,
+      scheduledCount: allCards.length - newCards.length,
+      nextUpcomingDate: nextUpcomingDate,
+      nextUpcomingCount: nextUpcomingCount
+    };
+  }
+
   function getFilteredFlashcards() {
     const state = LearnJP.Storage.getState();
-    const cards = LearnJP.CourseData.flashcards.filter(function (c) {
-      return c.level === state.level;
-    });
-    if (ui.flashcardFilter === "learning") {
-      return cards.filter(function (c) {
-        return state.cardMastery[c.id] !== "easy";
-      });
-    }
-    if (ui.flashcardFilter === "mastered") {
-      return cards.filter(function (c) {
-        return state.cardMastery[c.id] === "easy";
-      });
-    }
-    return cards;
+    const buckets = getFlashcardBuckets(state.level);
+    if (ui.flashcardFilter === "due") return buckets.due;
+    if (ui.flashcardFilter === "new") return buckets.newCards;
+    if (ui.flashcardFilter === "today-again") return buckets.todayAgain;
+    if (ui.flashcardFilter === "learning") return buckets.learning;
+    if (ui.flashcardFilter === "mastered") return buckets.mastered;
+    return buckets.all;
   }
 
   function audioButtonHtml(text, label) {
@@ -383,13 +449,88 @@ LearnJP.App = (function () {
       return Boolean(state.completedUnits[u.id]);
     }).length;
 
-    const allCards = LearnJP.CourseData.flashcards.filter(function (c) {
-      return c.level === state.level;
-    });
-    const toReviewCount = allCards.filter(function (c) {
-      return state.cardMastery[c.id] !== "easy";
-    }).length;
+    const fcBuckets = getFlashcardBuckets(state.level, todayStr);
+    const allCards = fcBuckets.all;
+    const dueCards = fcBuckets.due;
     const mistakeCount = (state.mistakes || []).length;
+    const dueChipsHtml = dueCards
+      .slice(0, 5)
+      .map(function (c) {
+        const srs = LearnJP.Storage.getCardSrs(c.id);
+        return (
+          '<span class="srs-due-chip">' +
+          LearnJP.formatRuby(c.word) +
+          (srs && srs.consecutiveLapses > 0
+            ? '<span class="badge badge-warning" style="margin-left:6px;padding:2px 6px;font-size:0.7rem">連錯 ' +
+              srs.consecutiveLapses +
+              "</span>"
+            : "") +
+          "</span>"
+        );
+      })
+      .join("");
+    const srsDueSectionHtml =
+      '<section class="card srs-due-card col-12">' +
+      '<div class="card-title-row">' +
+      '<h2 class="card-title">📅 今天到期閃卡（SRS 間隔重複）</h2>' +
+      (dueCards.length > 0
+        ? '<span class="badge badge-warning">今天到期 ' + dueCards.length + " 張</span>"
+        : '<span class="badge badge-success">今日到期 0 張</span>') +
+      "</div>" +
+      (dueCards.length > 0
+        ? '<p style="margin:0 0 10px;font-size:0.9rem;color:var(--text-muted)">僅列出 <code>nextDueAt ≤ ' +
+          LearnJP.escapeHtml(todayStr) +
+          "</code> 的到期單字。已排程 " +
+          fcBuckets.scheduledCount +
+          " 張 · 未學新卡 " +
+          fcBuckets.newCards.length +
+          " 張 · 今日已複習 " +
+          fcBuckets.reviewedTodayCount +
+          " 張。</p>" +
+          '<div class="srs-due-chips">' +
+          dueChipsHtml +
+          (dueCards.length > 5
+            ? '<span class="badge badge-neutral">…還有 ' + (dueCards.length - 5) + " 張</span>"
+            : "") +
+          "</div>" +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">' +
+          '<button type="button" class="btn btn-primary" data-action="open-due-flashcards">📅 開始複習今天到期 (' +
+          dueCards.length +
+          " 張) →</button>" +
+          (fcBuckets.newCards.length > 0
+            ? '<button type="button" class="btn btn-ghost" data-action="open-new-flashcards">🌱 學習新單字 (' +
+              fcBuckets.newCards.length +
+              " 張)</button>"
+            : "") +
+          "</div>"
+        : '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+          "<div>" +
+          '<strong style="font-size:1.05rem">🎉 今天已複習完！</strong>' +
+          '<div style="font-size:0.88rem;color:var(--text-muted);margin-top:4px">目前沒有今天到期的閃卡。' +
+          (fcBuckets.nextUpcomingDate
+            ? "下一批將於 <strong>" +
+              LearnJP.escapeHtml(fcBuckets.nextUpcomingDate) +
+              "</strong> 到期（" +
+              fcBuckets.nextUpcomingCount +
+              " 張）。"
+            : "可先從下方新單字挑幾張排入 SRS 複習排程！") +
+          "</div>" +
+          "</div>" +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          (fcBuckets.newCards.length > 0
+            ? '<button type="button" class="btn btn-sm btn-primary" data-action="open-new-flashcards">🌱 學習新單字 (' +
+              fcBuckets.newCards.length +
+              " 張未學) →</button>"
+            : "") +
+          (fcBuckets.todayAgain.length > 0
+            ? '<button type="button" class="btn btn-sm btn-ghost" data-action="open-today-again-flashcards">🔁 當天稍後加練今日忘記單字 (' +
+              fcBuckets.todayAgain.length +
+              " 張)</button>"
+            : "") +
+          '<button type="button" class="btn btn-sm btn-ghost" data-action="open-due-flashcards">🗂️ 前往閃卡專區 →</button>' +
+          "</div>" +
+          "</div>") +
+      "</section>";
 
     const expr = bundle.expression;
 
@@ -539,6 +680,8 @@ LearnJP.App = (function () {
           "</div>" +
           "</section>"
         : "") +
+      // SRS Due Section
+      srsDueSectionHtml +
       // Quick Jump Cards
       '<section class="card col-12">' +
       '<div class="card-title-row">' +
@@ -568,15 +711,19 @@ LearnJP.App = (function () {
       "</div>" +
       "</div>" +
       '<div class="quick-tile">' +
-      '<span class="badge badge-neutral">單字閃卡</span>' +
-      "<strong>待複習：" +
-      toReviewCount +
+      '<span class="badge badge-neutral">SRS 單字閃卡</span>' +
+      "<strong>" +
+      (dueCards.length > 0 ? "今天到期：" + dueCards.length + " 張" : "🎉 今天已複習完") +
+      "</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">已排程 ' +
+      fcBuckets.scheduledCount +
       " / " +
       allCards.length +
-      " 張</strong>" +
-      '<span style="font-size:0.84rem;color:var(--text-muted)">搭配例句朗讀與 SRS 熟練度評分記憶單字</span>' +
+      " 張 · 未學新卡 " +
+      fcBuckets.newCards.length +
+      " 張</span>" +
       '<div style="margin-top:auto;padding-top:6px">' +
-      '<button type="button" class="btn btn-sm" data-nav="flashcards">打開閃卡 →</button>' +
+      '<button type="button" class="btn btn-sm" data-action="open-due-flashcards">打開閃卡 →</button>' +
       "</div>" +
       "</div>" +
       '<div class="quick-tile">' +
@@ -988,39 +1135,82 @@ LearnJP.App = (function () {
     }
 
     // Flashcards Subtab
-    const allLevelCards = LearnJP.CourseData.flashcards.filter(function (c) {
-      return c.level === state.level;
-    });
+    const buckets = getFlashcardBuckets(state.level);
+    const allLevelCards = buckets.all;
     const cards = getFilteredFlashcards();
     if (ui.flashcardIndex >= cards.length) ui.flashcardIndex = 0;
 
-    const masteryMap = {
-      again: { label: "😓 待加強", cls: "badge-warning" },
-      good: { label: "🙂 熟悉", cls: "badge-intermediate" },
-      easy: { label: "🤩 已掌握", cls: "badge-success" }
-    };
-
     const fcReady = Boolean(LearnJP.AiGenerator && LearnJP.AiGenerator.hasPrefetchedFlashcards(state.level));
 
+    const filterTabsHtml =
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "due" ? "active" : "") + '" data-fc-filter="due">📅 今天到期 (' + buckets.due.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "new" ? "active" : "") + '" data-fc-filter="new">🌱 新單字 (' + buckets.newCards.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "learning" ? "active" : "") + '" data-fc-filter="learning">😓 短期/曾錯 (' + buckets.learning.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "mastered" ? "active" : "") + '" data-fc-filter="mastered">🤩 長期穩定 (' + buckets.mastered.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "all" ? "active" : "") + '" data-fc-filter="all">📚 全部 (' + allLevelCards.length + ")</button>" +
+      "</div>";
+
+    const srsOverviewHtml =
+      '<div class="card srs-overview-bar">' +
+      '<div class="srs-stat"><span>📅 今天到期</span><strong>' +
+      (buckets.due.length > 0 ? buckets.due.length + " 張" : "🎉 今天已複習完") +
+      "</strong></div>" +
+      '<div class="srs-stat"><span>🌱 未學新卡</span><strong>' +
+      buckets.newCards.length +
+      " 張</strong></div>" +
+      '<div class="srs-stat"><span>📈 已入排程</span><strong>' +
+      buckets.scheduledCount +
+      " / " +
+      allLevelCards.length +
+      " 張</strong></div>" +
+      '<div class="srs-stat"><span>✅ 今日已複習</span><strong>' +
+      buckets.reviewedTodayCount +
+      " 張</strong></div>" +
+      "</div>";
+
     if (!cards.length) {
+      let emptyTitle = "這個分類目前沒有卡片";
+      let emptyDesc = "你可以切換其他篩選分頁，或直接請 AI 生成新單字！";
+      if (ui.flashcardFilter === "due") {
+        emptyTitle = "🎉 今天已複習完！";
+        emptyDesc =
+          "目前沒有 nextDueAt ≤ 今天（" +
+          buckets.todayStr +
+          "）的到期閃卡。" +
+          (buckets.nextUpcomingDate
+            ? "下一批將於 " + buckets.nextUpcomingDate + " 到期（" + buckets.nextUpcomingCount + " 張）。"
+            : "若想擴充複習內容，可以點下方「學習新單字」將新卡排入 SRS 排程！");
+      } else if (ui.flashcardFilter === "new") {
+        emptyTitle = "🌟 本程度內建新單字都已進入 SRS 排程！";
+        emptyDesc = "可以前往「今天到期」複習，或用 AI 生成更多新單字。";
+      } else if (ui.flashcardFilter === "today-again") {
+        emptyTitle = "👍 今天還沒有標記忘記的單字";
+        emptyDesc = "可回到「今天到期」或「新單字」繼續練習。";
+      }
+
       return (
         headerHtml +
         '<div class="flashcard-stage">' +
+        srsOverviewHtml +
         '<div class="flashcard-controls-top">' +
-        '<div class="subtabs">' +
-        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "all" ? "active" : "") + '" data-fc-filter="all">全部 (' + allLevelCards.length + ")</button>" +
-        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "learning" ? "active" : "") + '" data-fc-filter="learning">待加強</button>' +
-        '<button type="button" class="subtab-btn ' + (ui.flashcardFilter === "mastered" ? "active" : "") + '" data-fc-filter="mastered">已掌握</button>' +
-        "</div>" +
+        filterTabsHtml +
         '<button type="button" class="btn btn-sm btn-primary ' + (ui.fcAiLoading ? "is-loading" : "") + '" ' + (ui.fcAiLoading ? 'data-ai-loading-btn="1" ' : "") + 'data-action="ai-more-flashcards">' +
         (ui.fcAiLoading ? "⏳ AI 極速生成中..." : fcReady ? "⚡ 秒速擴充單字 (+6張・已備妥)" : "✨ AI 更新／擴充單字 (+6張)") +
         "</button>" +
         "</div>" +
-        '<div class="card" style="text-align:center;padding:40px">' +
-        "<p>這個篩選分類目前沒有待複習單字！你可以切換到「全部」，或直接請 AI 生成新單字。</p>" +
+        '<div class="card" style="text-align:center;padding:38px 24px">' +
+        '<h2 style="margin:0 0 8px">' + emptyTitle + "</h2>" +
+        '<p style="color:var(--text-muted);margin:0 0 18px">' + LearnJP.escapeHtml(emptyDesc) + "</p>" +
         '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">' +
-        '<button type="button" class="btn btn-ghost" data-fc-filter="all">顯示全部單字</button>' +
-        '<button type="button" class="btn btn-primary ' + (ui.fcAiLoading ? "is-loading" : "") + '" ' + (ui.fcAiLoading ? 'data-ai-loading-btn="1" ' : "") + 'data-action="ai-more-flashcards">' +
+        (buckets.newCards.length > 0 && ui.flashcardFilter !== "new"
+          ? '<button type="button" class="btn btn-primary" data-fc-filter="new">🌱 學習新單字 (' + buckets.newCards.length + ")</button>"
+          : "") +
+        (buckets.todayAgain.length > 0 && ui.flashcardFilter !== "today-again"
+          ? '<button type="button" class="btn btn-ghost" data-fc-filter="today-again">🔁 當天稍後加練今日忘記 (' + buckets.todayAgain.length + ")</button>"
+          : "") +
+        '<button type="button" class="btn btn-ghost" data-fc-filter="all">📚 顯示全部單字 (' + allLevelCards.length + ")</button>" +
+        '<button type="button" class="btn btn-ghost ' + (ui.fcAiLoading ? "is-loading" : "") + '" ' + (ui.fcAiLoading ? 'data-ai-loading-btn="1" ' : "") + 'data-action="ai-more-flashcards">' +
         (ui.fcAiLoading ? "⏳ AI 極速生成中..." : fcReady ? "⚡ 單字已備妥！秒速載入 (+6張)" : "✨ AI 生成新單字 (+6張)") +
         "</button>" +
         "</div>" +
@@ -1029,27 +1219,27 @@ LearnJP.App = (function () {
     }
 
     const card = cards[ui.flashcardIndex];
-    const mStatus = state.cardMastery[card.id];
-    const mInfo = mStatus ? masteryMap[mStatus] : { label: "新單字", cls: "badge-neutral" };
+    const srs = LearnJP.Storage.getCardSrs(card.id);
+    const ivPreview = LearnJP.Storage.previewCardIntervals(card.id, buckets.todayStr);
+    const isDueNow = Boolean(srs && srs.nextDueAt <= buckets.todayStr);
+    let mInfo;
+    if (!srs) {
+      mInfo = { label: "🌱 新單字", cls: "badge-neutral" };
+    } else if (isDueNow) {
+      mInfo = { label: "📅 今天到期", cls: "badge-warning" };
+    } else if (srs.intervalDays >= 7 && srs.consecutiveLapses === 0) {
+      mInfo = { label: "🤩 間隔 " + srs.intervalDays + " 天", cls: "badge-success" };
+    } else {
+      mInfo = { label: "🙂 間隔 " + srs.intervalDays + " 天", cls: "badge-intermediate" };
+    }
     const isLastCard = ui.flashcardIndex === cards.length - 1;
 
     return (
       headerHtml +
       '<div class="flashcard-stage">' +
+      srsOverviewHtml +
       '<div class="flashcard-controls-top">' +
-      '<div class="subtabs">' +
-      '<button type="button" class="subtab-btn ' +
-      (ui.flashcardFilter === "all" ? "active" : "") +
-      '" data-fc-filter="all">全部 (' +
-      allLevelCards.length +
-      ")</button>" +
-      '<button type="button" class="subtab-btn ' +
-      (ui.flashcardFilter === "learning" ? "active" : "") +
-      '" data-fc-filter="learning">待加強</button>' +
-      '<button type="button" class="subtab-btn ' +
-      (ui.flashcardFilter === "mastered" ? "active" : "") +
-      '" data-fc-filter="mastered">已掌握</button>' +
-      "</div>" +
+      filterTabsHtml +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
       '<span class="badge badge-neutral">第 ' +
       (ui.flashcardIndex + 1) +
@@ -1080,6 +1270,9 @@ LearnJP.App = (function () {
       '">' +
       mInfo.label +
       "</span>" +
+      (srs && srs.consecutiveLapses > 0
+        ? '<span class="badge badge-warning">連錯 ' + srs.consecutiveLapses + " 次</span>"
+        : "") +
       (card._origin === "ai" ? '<span class="badge badge-intermediate">✨ AI 新增</span>' : "") +
       "</div>" +
       '<div class="fc-word">' +
@@ -1118,16 +1311,38 @@ LearnJP.App = (function () {
       "</div>" +
       "</div>" +
       "</div>" +
+      '<div class="srs-meta-strip">' +
+      (srs
+        ? "📅 下次到期：<strong>" +
+          LearnJP.escapeHtml(srs.nextDueAt) +
+          "</strong> · 間隔 " +
+          srs.intervalDays +
+          " 天 · Ease " +
+          srs.ease.toFixed(2) +
+          " · 已複習 " +
+          srs.reviewCount +
+          " 次 · 失誤 " +
+          srs.lapses +
+          " 次" +
+          (srs.consecutiveLapses > 0 ? "（連錯 " + srs.consecutiveLapses + " 次）" : "")
+        : "🌱 尚未排入 SRS，評分後會自動排定下次複習日期") +
+      "</div>" +
       '<div class="flashcard-srs-bar">' +
       '<button type="button" class="btn btn-sm" style="border-color:var(--warning);color:var(--warning)" data-rate-card="again" data-card-id="' +
       LearnJP.escapeHtml(card.id) +
-      '">😓 還不熟</button>' +
+      '">😓 忘記 · ' +
+      ivPreview.again +
+      "天後</button>" +
       '<button type="button" class="btn btn-sm" style="border-color:var(--primary);color:var(--primary)" data-rate-card="good" data-card-id="' +
       LearnJP.escapeHtml(card.id) +
-      '">🙂 熟悉</button>' +
+      '">🙂 記得 · ' +
+      ivPreview.good +
+      "天後</button>" +
       '<button type="button" class="btn btn-sm" style="border-color:var(--success);color:var(--success)" data-rate-card="easy" data-card-id="' +
       LearnJP.escapeHtml(card.id) +
-      '">🤩 已掌握</button>' +
+      '">🤩 很熟 · ' +
+      ivPreview.easy +
+      "天後</button>" +
       "</div>" +
       '<div class="flashcard-nav-bar">' +
       '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="-1">◀ 上一張</button>' +
@@ -2411,7 +2626,7 @@ LearnJP.App = (function () {
               .then(function (newCards) {
                 ui.fcAiLoading = false;
                 stopAiLoadingTimer();
-                if (ui.flashcardFilter === "mastered") ui.flashcardFilter = "all";
+                ui.flashcardFilter = "new";
                 const updatedDeck = getFilteredFlashcards();
                 const firstNewId = newCards[0] && newCards[0].id;
                 const foundIdx = updatedDeck.findIndex(function (c) { return c.id === firstNewId; });
@@ -2559,6 +2774,33 @@ LearnJP.App = (function () {
         if (act === "open-mistakes") {
           ui.view = "flashcards";
           ui.flashcardSubtab = "mistakes";
+          renderCurrentView();
+          return;
+        }
+        if (act === "open-due-flashcards") {
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "cards";
+          ui.flashcardFilter = "due";
+          ui.flashcardIndex = 0;
+          ui.flashcardFlipped = false;
+          renderCurrentView();
+          return;
+        }
+        if (act === "open-new-flashcards") {
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "cards";
+          ui.flashcardFilter = "new";
+          ui.flashcardIndex = 0;
+          ui.flashcardFlipped = false;
+          renderCurrentView();
+          return;
+        }
+        if (act === "open-today-again-flashcards") {
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "cards";
+          ui.flashcardFilter = "today-again";
+          ui.flashcardIndex = 0;
+          ui.flashcardFlipped = false;
           renderCurrentView();
           return;
         }
@@ -2770,7 +3012,7 @@ LearnJP.App = (function () {
               showToast("🗂️ AI 已新增 " + cards.length + " 張「" + ui.aiTopic + "」單字閃卡！");
               ui.view = "flashcards";
               ui.flashcardSubtab = "cards";
-              ui.flashcardFilter = "all";
+              ui.flashcardFilter = "new";
               ui.flashcardIndex = Math.max(0, getFilteredFlashcards().length - cards.length);
               ui.flashcardFlipped = false;
               renderCurrentView();
@@ -2937,13 +3179,20 @@ LearnJP.App = (function () {
       if (rateBtn) {
         const cardId = rateBtn.getAttribute("data-card-id");
         const rating = rateBtn.getAttribute("data-rate-card");
-        const claimed = LearnJP.Storage.setCardMastery(cardId, rating);
+        const claimed = LearnJP.Storage.reviewCard(cardId, rating);
         onQuestsClaimed(claimed);
         const cards = getFilteredFlashcards();
         if (cards.length) {
-          ui.flashcardIndex = (ui.flashcardIndex + 1) % cards.length;
-          ui.flashcardFlipped = false;
+          const stillInList = cards.some(function (c) { return c.id === cardId; });
+          if (stillInList) {
+            ui.flashcardIndex = (ui.flashcardIndex + 1) % cards.length;
+          } else if (ui.flashcardIndex >= cards.length) {
+            ui.flashcardIndex = 0;
+          }
+        } else {
+          ui.flashcardIndex = 0;
         }
+        ui.flashcardFlipped = false;
         renderCurrentView();
         return;
       }
@@ -3348,6 +3597,83 @@ LearnJP.runSelfTest = function () {
       "completedChapters did not persist across sync code"
     );
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
+    // 11. P0-1 SRS Spaced Repetition, Legacy Migration, & Due Queue UI
+    LearnJP.Storage.resetAll();
+    LearnJP.Storage.reviewCard("fc-b01", "good", "2026-12-10");
+    let srsEntry = LearnJP.Storage.getCardSrs("fc-b01");
+    assert(srsEntry && srsEntry.lastReviewedAt === "2026-12-10", "SRS missing lastReviewedAt");
+    assert(srsEntry.intervalDays === 3, "Expected first good intervalDays === 3, got " + srsEntry.intervalDays);
+    assert(srsEntry.ease === 2.5, "Expected initial ease 2.5");
+    assert(srsEntry.nextDueAt === "2026-12-13", "Expected nextDueAt 2026-12-13, got " + srsEntry.nextDueAt);
+    assert(srsEntry.reviewCount === 1 && srsEntry.lapses === 0 && srsEntry.consecutiveLapses === 0, "Invalid initial reviewCount/lapses");
+    assert(LearnJP.Storage.isCardDue("fc-b01", "2026-12-10") === false, "Card reviewed good today should not be due today");
+    assert(LearnJP.Storage.isCardDue("fc-b01", "2026-12-11") === false, "New card answered right must not appear next day");
+    assert(LearnJP.Storage.isCardDue("fc-b01", "2026-12-13") === true, "Card should be due on nextDueAt");
+
+    LearnJP.Storage.reviewCard("fc-b01", "good", "2026-12-13");
+    assert(LearnJP.Storage.getCardSrs("fc-b01").intervalDays === 7, "Expected 2nd good intervalDays === 7");
+    LearnJP.Storage.reviewCard("fc-b01", "good", "2026-12-20");
+    assert(LearnJP.Storage.getCardSrs("fc-b01").intervalDays === 14, "Expected 3rd good intervalDays === 14");
+    LearnJP.Storage.reviewCard("fc-b01", "good", "2027-01-03");
+    assert(LearnJP.Storage.getCardSrs("fc-b01").intervalDays === 30, "Expected 4th good intervalDays === 30");
+
+    LearnJP.Storage.reviewCard("fc-b01", "again", "2027-02-02");
+    srsEntry = LearnJP.Storage.getCardSrs("fc-b01");
+    assert(srsEntry.intervalDays === 1, "Again rating must reset intervalDays to 1");
+    assert(srsEntry.nextDueAt === "2027-02-03", "Again rating must make card due next day");
+    assert(srsEntry.lapses === 1 && srsEntry.consecutiveLapses === 1, "Again rating must increment lapses");
+    assert(srsEntry.ease < 2.5, "Again rating must decrease ease");
+    assert(LearnJP.Storage.isCardDue("fc-b01", "2027-02-03") === true, "Wrong card must be due next day");
+
+    LearnJP.Storage.reviewCard("fc-b01", "again", "2027-02-03");
+    srsEntry = LearnJP.Storage.getCardSrs("fc-b01");
+    assert(srsEntry.lapses === 2 && srsEntry.consecutiveLapses === 2, "Consecutive lapses mismatch");
+    LearnJP.Storage.reviewCard("fc-b01", "good", "2027-02-04");
+    srsEntry = LearnJP.Storage.getCardSrs("fc-b01");
+    assert(srsEntry.consecutiveLapses === 0 && srsEntry.lapses === 2 && srsEntry.intervalDays === 3, "Good review after lapse should reset consecutiveLapses");
+
+    // Legacy cardMastery migration (old string format -> SRS objects)
+    const todayLive = LearnJP.Storage.getTodayStr(0);
+    const yesterdayLive = LearnJP.Storage.getTodayStr(-1);
+    LearnJP.Storage.importSnapshot(JSON.stringify({
+      level: "beginner",
+      lastActiveDate: todayLive,
+      cardMastery: { "fc-b01": "easy", "fc-b02": "good", "fc-b03": "again" }
+    }));
+    const mig1 = LearnJP.Storage.getCardSrs("fc-b01");
+    const mig2 = LearnJP.Storage.getCardSrs("fc-b02");
+    const mig3 = LearnJP.Storage.getCardSrs("fc-b03");
+    assert(mig1 && mig1.intervalDays === 7 && mig1.reviewCount === 1 && mig1.lapses === 0, "Legacy easy migration failed");
+    assert(mig2 && mig2.intervalDays === 3 && mig2.reviewCount === 1, "Legacy good migration failed");
+    assert(mig3 && mig3.intervalDays === 1 && mig3.lapses === 1 && mig3.nextDueAt === todayLive, "Legacy again migration failed");
+    assert(LearnJP.Storage.isCardDue("fc-b03", todayLive) === true, "Migrated again card should be due today");
+    assert(LearnJP.Storage.isCardDue("fc-b01", todayLive) === false, "Migrated easy card should not be due today");
+
+    // Sync code roundtrip & UI due queue assertions (1 due card, not all cards; then 0 due -> 今天已複習完)
+    LearnJP.Storage.resetAll();
+    LearnJP.Storage.reviewCard("fc-b01", "again", yesterdayLive);
+    LearnJP.Storage.reviewCard("fc-b02", "good", todayLive);
+    const srsSyncCode = LearnJP.Storage.encodeSyncCode();
+    LearnJP.Storage.resetAll();
+    assert(LearnJP.Storage.decodeAndImportSyncCode(srsSyncCode).ok === true, "SRS sync code restore failed");
+    const restoredSrs = LearnJP.Storage.getCardSrs("fc-b01");
+    assert(restoredSrs && restoredSrs.nextDueAt === todayLive && restoredSrs.lapses === 1, "SRS fields lost across LJ1 sync code");
+
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    const dashText = document.getElementById("view-container").textContent;
+    assert(dashText.indexOf("今天到期 1 張") !== -1, "Dashboard must show exactly 1 due card");
+
+    document.querySelector('[data-action="open-due-flashcards"]').click();
+    assert(document.getElementById("view-container").textContent.indexOf("第 1 / 1 張") !== -1, "Flashcards due filter must only show 1 due card, not all non-easy cards");
+
+    // Complete that 1 due card today -> 0 due -> must show 今天已複習完 on both Flashcards and Dashboard
+    const dueGoodBtn = document.querySelector('[data-rate-card="good"]');
+    assert(dueGoodBtn, "Missing rating button on due flashcard");
+    dueGoodBtn.click();
+    assert(document.getElementById("view-container").textContent.indexOf("今天已複習完") !== -1, "Flashcards must show 今天已複習完 when due count is 0");
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    assert(document.getElementById("view-container").textContent.indexOf("今天已複習完") !== -1, "Dashboard must show 今天已複習完 when due count is 0");
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");
