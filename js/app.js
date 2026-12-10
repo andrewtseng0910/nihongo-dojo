@@ -10,6 +10,14 @@ LearnJP.App = (function () {
     kanaCategory: "seion",
     kanaScript: "both", // "hira" | "kata" | "both"
     selectedKana: null,
+    kanjiJlpt: "all",
+    kanjiRadical: "all",
+    kanjiStrokeRange: "all",
+    kanjiSrsFilter: "all",
+    selectedKanjiId: "kj-n5-001",
+    kanjiActiveStroke: 0,
+    kanjiStrokePlaying: false,
+    kanjiStrokeTimer: null,
     dailyOffsetDays: 0,
     aiTopic: "旅行點餐與交通",
     aiLoading: false,
@@ -278,6 +286,86 @@ LearnJP.App = (function () {
     ui.countdownTimer = setInterval(tick, 1000);
   }
 
+  function stopKanjiStrokeTimer() {
+    if (ui.kanjiStrokeTimer) {
+      clearInterval(ui.kanjiStrokeTimer);
+      ui.kanjiStrokeTimer = null;
+    }
+    ui.kanjiStrokePlaying = false;
+  }
+
+  function getKanjiBuckets(jlptFilter, todayOverride) {
+    const allKanji = (LearnJP.KanjiData && LearnJP.KanjiData.kanji) || [];
+    const scoped =
+      jlptFilter && jlptFilter !== "all"
+        ? allKanji.filter(function (k) {
+            return k.jlpt === jlptFilter;
+          })
+        : allKanji;
+    const todayStr = todayOverride || LearnJP.Storage.getTodayStr(0);
+    const due = [];
+    const newKanji = [];
+    const scheduled = [];
+    const mastered = [];
+
+    scoped.forEach(function (k) {
+      const srs = LearnJP.Storage.getCardSrs(k.id);
+      if (!srs) {
+        newKanji.push(k);
+        return;
+      }
+      scheduled.push(k);
+      if (srs.nextDueAt && srs.nextDueAt <= todayStr) {
+        due.push(k);
+      }
+      if (srs.intervalDays >= 7 && srs.consecutiveLapses === 0) {
+        mastered.push(k);
+      }
+    });
+
+    due.sort(function (a, b) {
+      const sA = LearnJP.Storage.getCardSrs(a.id);
+      const sB = LearnJP.Storage.getCardSrs(b.id);
+      if (sA.nextDueAt !== sB.nextDueAt) {
+        return sA.nextDueAt < sB.nextDueAt ? -1 : 1;
+      }
+      return (sB.consecutiveLapses || 0) - (sA.consecutiveLapses || 0);
+    });
+
+    return {
+      todayStr: todayStr,
+      all: scoped,
+      due: due,
+      newKanji: newKanji,
+      scheduled: scheduled,
+      mastered: mastered
+    };
+  }
+
+  function getFilteredKanji() {
+    const buckets = getKanjiBuckets(ui.kanjiJlpt);
+    let list = buckets.all;
+    if (ui.kanjiSrsFilter === "due") list = buckets.due;
+    else if (ui.kanjiSrsFilter === "new") list = buckets.newKanji;
+    else if (ui.kanjiSrsFilter === "scheduled") list = buckets.scheduled;
+
+    if (ui.kanjiRadical && ui.kanjiRadical !== "all") {
+      list = list.filter(function (k) {
+        return k.radical === ui.kanjiRadical;
+      });
+    }
+    if (ui.kanjiStrokeRange && ui.kanjiStrokeRange !== "all") {
+      list = list.filter(function (k) {
+        if (ui.kanjiStrokeRange === "1-4") return k.strokes >= 1 && k.strokes <= 4;
+        if (ui.kanjiStrokeRange === "5-8") return k.strokes >= 5 && k.strokes <= 8;
+        if (ui.kanjiStrokeRange === "9-12") return k.strokes >= 9 && k.strokes <= 12;
+        if (ui.kanjiStrokeRange === "13+") return k.strokes >= 13;
+        return true;
+      });
+    }
+    return list;
+  }
+
   function getFlashcardBuckets(level, todayOverride) {
     const state = LearnJP.Storage.getState();
     const targetLevel = level || state.level;
@@ -450,6 +538,7 @@ LearnJP.App = (function () {
     }).length;
 
     const fcBuckets = getFlashcardBuckets(state.level, todayStr);
+    const kjBuckets = getKanjiBuckets("N5", todayStr);
     const allCards = fcBuckets.all;
     const dueCards = fcBuckets.due;
     const mistakeCount = (state.mistakes || []).length;
@@ -557,6 +646,7 @@ LearnJP.App = (function () {
       '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">' +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">🎯 30秒程度測驗</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="textbook">📘 初學系統講義 (8章)</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="kanji">漢 N5 漢字專區 (100字)</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="courses">🗺️ 查看「' +
       LearnJP.escapeHtml(levelMeta.shortName) +
       '」全部單元</button>' +
@@ -736,6 +826,22 @@ LearnJP.App = (function () {
       '<span style="font-size:0.84rem;color:var(--text-muted)">答錯題目會自動收錄，重練答對後自動消除</span>' +
       '<div style="margin-top:auto;padding-top:6px">' +
       '<button type="button" class="btn btn-sm" data-action="open-mistakes">前往複習 →</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="quick-tile">' +
+      '<span class="badge ' +
+      (kjBuckets.due.length > 0 ? "badge-warning" : "badge-beginner") +
+      '">' +
+      (kjBuckets.due.length > 0 ? "漢字到期 " + kjBuckets.due.length + " 字" : "N5 漢字 100 字") +
+      "</span>" +
+      "<strong>已排程 " +
+      kjBuckets.scheduled.length +
+      " / " +
+      kjBuckets.all.length +
+      " 字</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">部首拆解・筆順步驟圖・聯想記憶・三種題型接 SRS</span>' +
+      '<div style="margin-top:auto;padding-top:6px">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-nav="kanji">進入漢字專區 →</button>' +
       "</div>" +
       "</div>" +
       "</div>" +
@@ -1424,8 +1530,11 @@ LearnJP.App = (function () {
       '<button type="button" class="btn btn-accent" data-action="start-kana-quiz">⚡ 五十音快問快答 (5題)</button>' +
       "</div>" +
       '<div class="kana-bridge-banner">' +
-      '<div><strong>💡 已熟悉五十音了嗎？</strong><div style="font-size:0.86rem;color:var(--text-muted)">依照日本主流課本進度，下一步會學習「長音／促音 → 丁寧語です・ます → こそあど → 十大核心助詞」！</div></div>' +
-      '<button type="button" class="btn btn-sm btn-primary" data-action="open-textbook-chapter" data-chapter="tb-ch1">📘 前往初學系統講義 第 1 章 →</button>' +
+      '<div><strong>💡 已熟悉五十音了嗎？</strong><div style="font-size:0.86rem;color:var(--text-muted)">依照日本主流課本進度，下一步會學習「長音／促音 → 丁寧語です・ます → こそあど → 十大核心助詞」，並可進入 N5 漢字專區！</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-sm btn-primary" data-action="open-textbook-chapter" data-chapter="tb-ch1">📘 初學講義 第 1 章 →</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="kanji">漢 N5 漢字專區 →</button>' +
+      "</div>" +
       "</div>" +
       '<div class="kana-toolbar">' +
       '<div class="subtabs">' +
@@ -1489,6 +1598,353 @@ LearnJP.App = (function () {
       "</div>" +
       "</div>" +
       "</aside>" +
+      "</div>"
+    );
+  }
+
+  // ==================== View 5B: N5 Kanji Section ====================
+  function renderKanji() {
+    const allKanji = (LearnJP.KanjiData && LearnJP.KanjiData.kanji) || [];
+    const buckets = getKanjiBuckets(ui.kanjiJlpt);
+    const filtered = getFilteredKanji();
+
+    // Build unique radical options preserving first-seen radicalName
+    const radicalCounts = {};
+    const radicalNames = {};
+    allKanji.forEach(function (k) {
+      radicalCounts[k.radical] = (radicalCounts[k.radical] || 0) + 1;
+      if (!radicalNames[k.radical]) radicalNames[k.radical] = k.radicalName;
+    });
+    const radicalKeys = Object.keys(radicalCounts);
+
+    let sel = filtered.find(function (k) {
+      return k.id === ui.selectedKanjiId;
+    });
+    if (!sel && filtered.length > 0) {
+      sel = filtered[0];
+      ui.selectedKanjiId = sel.id;
+      ui.kanjiActiveStroke = 0;
+    }
+
+    const hasActiveFilter =
+      ui.kanjiJlpt !== "all" ||
+      ui.kanjiRadical !== "all" ||
+      ui.kanjiStrokeRange !== "all" ||
+      ui.kanjiSrsFilter !== "all";
+
+    const radicalOptionsHtml =
+      '<option value="all">全部部首（共 ' +
+      radicalKeys.length +
+      " 部）</option>" +
+      radicalKeys
+        .map(function (r) {
+          return (
+            '<option value="' +
+            LearnJP.escapeHtml(r) +
+            '" ' +
+            (ui.kanjiRadical === r ? "selected" : "") +
+            ">" +
+            LearnJP.escapeHtml(r) +
+            "（" +
+            LearnJP.escapeHtml(radicalNames[r]) +
+            " · " +
+            radicalCounts[r] +
+            "字）</option>"
+          );
+        })
+        .join("");
+
+    const gridCellsHtml = filtered.length
+      ? filtered
+          .map(function (k) {
+            const isSel = sel && sel.id === k.id;
+            const srs = LearnJP.Storage.getCardSrs(k.id);
+            const isDue = Boolean(srs && srs.nextDueAt <= buckets.todayStr);
+            const isMastered = Boolean(srs && srs.intervalDays >= 7 && srs.consecutiveLapses === 0);
+            const dotCls = isDue ? "due" : isMastered ? "mastered" : srs ? "scheduled" : "";
+            return (
+              '<button type="button" class="kanji-cell ' +
+              (isSel ? "active" : "") +
+              '" data-kanji-select="' +
+              LearnJP.escapeHtml(k.id) +
+              '" data-jlpt="' +
+              LearnJP.escapeHtml(k.jlpt) +
+              '" data-radical="' +
+              LearnJP.escapeHtml(k.radical) +
+              '" data-strokes="' +
+              k.strokes +
+              '">' +
+              '<div class="kanji-cell-top"><span>' +
+              k.strokes +
+              '畫</span>' +
+              (dotCls ? '<span class="kanji-srs-dot ' + dotCls + '" title="SRS 狀態"></span>' : "") +
+              "</div>" +
+              '<span class="kanji-cell-char" lang="ja">' +
+              LearnJP.escapeHtml(k.char) +
+              "</span>" +
+              '<span class="kanji-cell-meaning">' +
+              LearnJP.escapeHtml(k.meaning.split("、")[0]) +
+              "</span>" +
+              "</button>"
+            );
+          })
+          .join("")
+      : '<div class="card" style="text-align:center;padding:36px 20px">' +
+        (ui.kanjiJlpt === "N4"
+          ? '<h3>🚧 N4 漢字擴充準備中</h3><p style="color:var(--text-muted)">目前已完成 N5 常用漢字 100 字（含部首、筆順、聯想與 SRS 測驗），N4 將於後續版本擴充。</p><button type="button" class="btn btn-primary" data-kanji-jlpt="N5">切回 N5 漢字 (100字)</button>'
+          : '<h3>沒有符合篩選條件的漢字</h3><p style="color:var(--text-muted)">請放寬部首、筆畫或 SRS 篩選條件。</p><button type="button" class="btn btn-primary" data-action="reset-kanji-filters">重設全部篩選</button>') +
+        "</div>";
+
+    let inspectorHtml = "";
+    if (sel) {
+      const srs = LearnJP.Storage.getCardSrs(sel.id);
+      const ivPreview = LearnJP.Storage.previewCardIntervals(sel.id, buckets.todayStr);
+      const isDueNow = Boolean(srs && srs.nextDueAt <= buckets.todayStr);
+      const srsBadge = !srs
+        ? '<span class="badge badge-neutral">🌱 未學習</span>'
+        : isDueNow
+        ? '<span class="badge badge-warning">📅 今天到期</span>'
+        : '<span class="badge badge-success">✅ 下次 ' + LearnJP.escapeHtml(srs.nextDueAt) + "</span>";
+
+      const activeStep = ui.kanjiActiveStroke;
+      const strokePct = activeStep > 0 ? Math.min(100, Math.round((activeStep / sel.strokes) * 100)) : 0;
+      const strokeStepsHtml = sel.strokeSteps
+        .map(function (step, idx) {
+          const num = idx + 1;
+          const isCur = activeStep === num;
+          const isDone = activeStep > num;
+          return (
+            '<button type="button" class="stroke-step-item ' +
+            (isCur ? "active" : isDone ? "done" : "") +
+            '" data-select-stroke="' +
+            num +
+            '">' +
+            LearnJP.escapeHtml(step) +
+            "</button>"
+          );
+        })
+        .join("");
+
+      const wordsHtml = sel.words
+        .map(function (w) {
+          return (
+            '<div class="kanji-word-row">' +
+            "<div>" +
+            '<div style="font-size:1.15rem;font-weight:800">' +
+            LearnJP.formatRuby(w.word) +
+            "</div>" +
+            '<div style="font-size:0.84rem;color:var(--text-muted)">' +
+            LearnJP.escapeHtml(w.reading) +
+            " · " +
+            LearnJP.escapeHtml(w.meaning) +
+            "</div>" +
+            "</div>" +
+            audioButtonHtml(w.reading, "例詞") +
+            "</div>"
+          );
+        })
+        .join("");
+
+      inspectorHtml =
+        '<aside class="card kanji-inspector">' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">' +
+        '<span class="badge badge-beginner">' +
+        LearnJP.escapeHtml(sel.jlpt) +
+        "</span>" +
+        '<span class="badge badge-neutral">部首：' +
+        LearnJP.escapeHtml(sel.radical) +
+        "（" +
+        LearnJP.escapeHtml(sel.radicalName) +
+        "）</span>" +
+        '<span class="badge badge-neutral">' +
+        sel.strokes +
+        " 畫</span>" +
+        srsBadge +
+        "</div>" +
+        '<div class="kanji-hero-box">' +
+        '<div class="kanji-practice-grid">' +
+        '<span class="kanji-hero-char" lang="ja">' +
+        LearnJP.escapeHtml(sel.char) +
+        "</span>" +
+        (activeStep > 0
+          ? '<span class="kanji-stroke-pill">第 ' + activeStep + "/" + sel.strokes + " 畫</span>"
+          : "") +
+        "</div>" +
+        '<div class="kanji-hero-meaning">' +
+        LearnJP.escapeHtml(sel.meaning) +
+        "</div>" +
+        "</div>" +
+        // Readings with Pure-Kana TTS (never read bare polyphonic kanji!)
+        '<div class="kanji-readings-box">' +
+        '<div class="kanji-reading-row">' +
+        '<div><span class="badge badge-intermediate">音讀</span> <strong>' +
+        LearnJP.escapeHtml(sel.onyomi.length ? sel.onyomi.join("・") : "（無常用音讀）") +
+        "</strong></div>" +
+        (sel.onyomiKana ? audioButtonHtml(sel.onyomiKana, "音讀") : "") +
+        "</div>" +
+        '<div class="kanji-reading-row">' +
+        '<div><span class="badge badge-success">訓讀</span> <strong>' +
+        LearnJP.escapeHtml(sel.kunyomi.length ? sel.kunyomi.join("・") : "（無常用訓讀）") +
+        "</strong></div>" +
+        (sel.kunyomiKana ? audioButtonHtml(sel.kunyomiKana, "訓讀") : "") +
+        "</div>" +
+        '<div style="font-size:0.76rem;color:var(--text-subtle);margin-top:4px">💡 語音皆以標準假名發聲，避免 TTS 誤讀多音漢字。</div>' +
+        "</div>" +
+        // Interactive Stroke Order Steps & Animation
+        '<div class="kanji-stroke-box">' +
+        '<div class="card-title-row" style="margin-bottom:8px">' +
+        '<strong style="font-size:0.95rem">✍️ 筆順步驟圖（共 ' +
+        sel.strokes +
+        " 畫）</strong>" +
+        '<div style="display:flex;gap:4px">' +
+        '<button type="button" class="btn btn-sm btn-primary" data-action="play-kanji-strokes">' +
+        (ui.kanjiStrokePlaying ? "⏸ 暫停" : "▶ 播放筆順") +
+        "</button>" +
+        '<button type="button" class="btn btn-sm btn-ghost" data-kanji-stroke-step="-1" title="上一畫">◀</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-kanji-stroke-step="1" title="下一畫">▶</button>' +
+        "</div>" +
+        "</div>" +
+        (activeStep > 0
+          ? '<div class="progress-track" style="margin-bottom:8px"><div class="progress-fill success" style="width:' +
+            strokePct +
+            '%"></div></div>' +
+            '<div class="kanji-active-step-banner">第 ' +
+            activeStep +
+            " 畫：" +
+            LearnJP.escapeHtml(sel.strokeSteps[activeStep - 1] || "") +
+            "</div>"
+          : "") +
+        '<div class="stroke-steps-list">' +
+        strokeStepsHtml +
+        "</div>" +
+        (sel.strokeNote
+          ? '<div style="font-size:0.8rem;color:var(--primary);margin-top:8px;font-weight:700">📌 ' +
+            LearnJP.escapeHtml(sel.strokeNote) +
+            "</div>"
+          : "") +
+        "</div>" +
+        // Mnemonic
+        '<div class="kanji-mnemonic-box">' +
+        "<strong>🧠 聯想記憶法</strong>" +
+        "<p>" +
+        LearnJP.escapeHtml(sel.mnemonic) +
+        "</p>" +
+        "</div>" +
+        // Example Words
+        '<div style="margin-top:12px">' +
+        '<strong style="font-size:0.92rem">📝 代表例詞（點擊喇叭聽假名發音）</strong>' +
+        '<div class="kanji-words-list">' +
+        wordsHtml +
+        "</div>" +
+        "</div>" +
+        // SRS Controls & Single-Kanji Quiz
+        '<div class="srs-meta-strip" style="margin-top:12px">' +
+        (srs
+          ? "📅 下次到期：<strong>" +
+            LearnJP.escapeHtml(srs.nextDueAt) +
+            "</strong> · 間隔 " +
+            srs.intervalDays +
+            " 天 · 失誤 " +
+            srs.lapses +
+            " 次"
+          : "🌱 尚未排入 SRS，可手動標記或進行測驗自動排程") +
+        "</div>" +
+        '<div class="flashcard-srs-bar" style="margin-top:8px">' +
+        '<button type="button" class="btn btn-sm" style="border-color:var(--warning);color:var(--warning)" data-rate-kanji="again" data-kanji-id="' +
+        LearnJP.escapeHtml(sel.id) +
+        '">😓 忘記 · ' +
+        ivPreview.again +
+        "天</button>" +
+        '<button type="button" class="btn btn-sm" style="border-color:var(--primary);color:var(--primary)" data-rate-kanji="good" data-kanji-id="' +
+        LearnJP.escapeHtml(sel.id) +
+        '">🙂 記得 · ' +
+        ivPreview.good +
+        "天</button>" +
+        '<button type="button" class="btn btn-sm" style="border-color:var(--success);color:var(--success)" data-rate-kanji="easy" data-kanji-id="' +
+        LearnJP.escapeHtml(sel.id) +
+        '">🤩 很熟 · ' +
+        ivPreview.easy +
+        "天</button>" +
+        "</div>" +
+        '<button type="button" class="btn btn-accent" style="width:100%;margin-top:10px" data-action="quiz-single-kanji" data-kanji-id="' +
+        LearnJP.escapeHtml(sel.id) +
+        '">🎯 測驗「' +
+        LearnJP.escapeHtml(sel.char) +
+        '」（認讀音／選意思／選例詞 3題）</button>' +
+        "</aside>";
+    }
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">漢 日語漢字專區（部首・筆順・聯想・SRS）</h1>' +
+      '<p class="section-desc">完整收錄 JLPT N5 常用 100 漢字，標註音讀／訓讀假名與日文新字體筆順步驟，測驗自動連動錯題本與 SRS。</p>' +
+      "</div>" +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      (buckets.due.length > 0
+        ? '<button type="button" class="btn btn-primary" data-action="start-kanji-due-quiz">📅 複習到期漢字 (' +
+          buckets.due.length +
+          "字)</button>"
+        : "") +
+      '<button type="button" class="btn btn-accent" data-action="start-kanji-quiz">⚡ 漢字綜合測驗 (6題)</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="card srs-overview-bar">' +
+      '<div class="srs-stat"><span>📚 目前篩選</span><strong>' +
+      filtered.length +
+      " / " +
+      allKanji.length +
+      " 字</strong></div>" +
+      '<div class="srs-stat"><span>📅 今天到期</span><strong>' +
+      (buckets.due.length > 0 ? buckets.due.length + " 字" : "🎉 0 字到期") +
+      "</strong></div>" +
+      '<div class="srs-stat"><span>🌱 未學漢字</span><strong>' +
+      buckets.newKanji.length +
+      " 字</strong></div>" +
+      '<div class="srs-stat"><span>📈 已入 SRS</span><strong>' +
+      buckets.scheduled.length +
+      " 字</strong></div>" +
+      "</div>" +
+      '<div class="card kanji-filter-bar">' +
+      '<div class="kanji-filter-row">' +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiJlpt === "all" ? "active" : "") + '" data-kanji-jlpt="all">全部級別 (' + allKanji.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiJlpt === "N5" ? "active" : "") + '" data-kanji-jlpt="N5">N5 (' + allKanji.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiJlpt === "N4" ? "active" : "") + '" data-kanji-jlpt="N4">N4 (擴充中)</button>' +
+      "</div>" +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiStrokeRange === "all" ? "active" : "") + '" data-kanji-strokes="all">全部筆畫</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiStrokeRange === "1-4" ? "active" : "") + '" data-kanji-strokes="1-4">1–4 畫</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiStrokeRange === "5-8" ? "active" : "") + '" data-kanji-strokes="5-8">5–8 畫</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiStrokeRange === "9-12" ? "active" : "") + '" data-kanji-strokes="9-12">9–12 畫</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiStrokeRange === "13+" ? "active" : "") + '" data-kanji-strokes="13+">13+ 畫</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="kanji-filter-row" style="margin-top:10px">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+      '<label for="kanji-radical-select" style="font-size:0.85rem;font-weight:700">部首篩選：</label>' +
+      '<select id="kanji-radical-select" class="input" style="width:auto;min-width:190px;padding:7px 10px">' +
+      radicalOptionsHtml +
+      "</select>" +
+      "</div>" +
+      '<div class="subtabs">' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiSrsFilter === "all" ? "active" : "") + '" data-kanji-srs="all">全部狀態</button>' +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiSrsFilter === "due" ? "active" : "") + '" data-kanji-srs="due">📅 今天到期 (' + buckets.due.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiSrsFilter === "new" ? "active" : "") + '" data-kanji-srs="new">🌱 未學 (' + buckets.newKanji.length + ")</button>" +
+      '<button type="button" class="subtab-btn ' + (ui.kanjiSrsFilter === "scheduled" ? "active" : "") + '" data-kanji-srs="scheduled">✅ 已排程 (' + buckets.scheduled.length + ")</button>" +
+      "</div>" +
+      (hasActiveFilter
+        ? '<button type="button" class="btn btn-sm btn-ghost" data-action="reset-kanji-filters">↺ 重設篩選</button>'
+        : "") +
+      "</div>" +
+      "</div>" +
+      '<div class="kanji-layout">' +
+      '<div class="card">' +
+      (filtered.length
+        ? '<div class="kanji-grid">' + gridCellsHtml + "</div>"
+        : gridCellsHtml) +
+      "</div>" +
+      (inspectorHtml || '<aside class="card kanji-inspector"><p style="color:var(--text-muted);margin:0">請從左側選擇一個漢字查看部首、筆順與例詞。</p></aside>') +
       "</div>"
     );
   }
@@ -1893,6 +2349,7 @@ LearnJP.App = (function () {
       container.innerHTML = renderFlashcards();
       setTimeout(maybeTriggerFlashcardPrefetch, 40);
     } else if (ui.view === "kana") container.innerHTML = renderKana();
+    else if (ui.view === "kanji") container.innerHTML = renderKanji();
     else if (ui.view === "cloud") container.innerHTML = renderCloud();
   }
 
@@ -2143,12 +2600,16 @@ LearnJP.App = (function () {
         "</div>" +
         '<p style="font-size:0.9rem;color:var(--text-muted)">' +
         (qz.score < total && qz.mode !== "kana"
-          ? "答錯的題目已自動收入「單字閃卡 → 錯題複習本」，隨時可重練補強！"
+          ? qz.mode === "kanji"
+            ? "答錯的漢字題已自動收入「單字閃卡 → 錯題複習本」並排入「SRS 明日到期複習」！"
+            : "答錯的題目已自動收入「單字閃卡 → 錯題複習本」，隨時可重練補強！"
           : "所有題目都已紮實掌握，XP 與連續天數已同步更新！") +
         "</p>" +
         "</div>" +
         '<div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">' +
-        (qz.mode !== "kana"
+        (qz.mode === "kanji"
+          ? '<button type="button" class="btn btn-accent" data-action="start-kanji-quiz">🔄 再測一組漢字 (6題)</button>'
+          : qz.mode !== "kana"
           ? '<button type="button" class="btn btn-accent ' +
             (ui.quizAiLoading ? "is-loading" : "") +
             '" ' +
@@ -2379,11 +2840,19 @@ LearnJP.App = (function () {
       if (qz.mode === "mistakes") {
         LearnJP.Storage.resolveMistake(q.id);
       }
+      if (q && q.kanjiId) {
+        const kjRightClaimed = LearnJP.Storage.reviewCard(q.kanjiId, "good");
+        onQuestsClaimed(kjRightClaimed);
+      }
     } else {
       qz.combo = 0;
       LearnJP.Audio.playSfx("wrong");
       if (qz.mode !== "kana") {
         LearnJP.Storage.addMistake(q, qz.level, qz.title);
+      }
+      if (q && q.kanjiId) {
+        const kjWrongClaimed = LearnJP.Storage.reviewCard(q.kanjiId, "again");
+        onQuestsClaimed(kjWrongClaimed);
       }
     }
     renderQuizModal();
@@ -2429,6 +2898,129 @@ LearnJP.App = (function () {
     onQuestsClaimed(claimed);
     renderQuizModal();
     renderCurrentView();
+  }
+
+  function buildKanjiQuizQuestions(opts) {
+    const options = opts || {};
+    const allKanji = (LearnJP.KanjiData && LearnJP.KanjiData.kanji) || [];
+    if (!allKanji.length) return [];
+
+    function pickUniqueDistractors(targetVal, extractor, count) {
+      const pool = allKanji.slice().sort(function () { return Math.random() - 0.5; });
+      const seen = {};
+      seen[targetVal] = true;
+      const out = [];
+      for (let i = 0; i < pool.length && out.length < count; i++) {
+        const val = extractor(pool[i]);
+        if (val && !seen[val]) {
+          seen[val] = true;
+          out.push(val);
+        }
+      }
+      return out;
+    }
+
+    function makeChoiceQuestion(target, subtype, seq) {
+      const w = target.words[seq % target.words.length] || target.words[0];
+      const readingsDesc =
+        "音讀：" +
+        (target.onyomi.length ? target.onyomi.join("・") : "無") +
+        "／訓讀：" +
+        (target.kunyomi.length ? target.kunyomi.join("・") : "無");
+
+      if (subtype === "reading") {
+        const correct = w.reading;
+        const distractors = pickUniqueDistractors(
+          correct,
+          function (item) {
+            const iw = item.words && item.words[0];
+            return iw ? iw.reading : item.kunyomiKana || item.onyomiKana;
+          },
+          3
+        );
+        const choiceOpts = [correct].concat(distractors).sort(function () { return Math.random() - 0.5; });
+        return {
+          id: "kj-q-read-" + target.id + "-" + Date.now() + "-" + seq,
+          type: "choice",
+          kanjiId: target.id,
+          kanjiSubtype: "reading",
+          prompt: "【認讀音】請問「" + w.plain + "」（" + w.meaning + "）的正確讀音是哪一個？",
+          jpSentence: w.plain,
+          audioText: w.reading,
+          options: choiceOpts,
+          answer: choiceOpts.indexOf(correct),
+          explanation: "「" + w.plain + "」讀作「" + w.reading + "」（" + w.meaning + "）。漢字「" + target.char + "」" + readingsDesc + "。"
+        };
+      }
+
+      if (subtype === "meaning") {
+        const correct = target.meaning;
+        const distractors = pickUniqueDistractors(
+          correct,
+          function (item) { return item.meaning; },
+          3
+        );
+        const choiceOpts = [correct].concat(distractors).sort(function () { return Math.random() - 0.5; });
+        return {
+          id: "kj-q-mean-" + target.id + "-" + Date.now() + "-" + seq,
+          type: "choice",
+          kanjiId: target.id,
+          kanjiSubtype: "meaning",
+          prompt: "【選意思】漢字「" + target.char + "」（例詞讀音：" + w.reading + "）的意思是下列哪一個？",
+          jpSentence: target.char + "（" + target.radicalName + "・" + target.strokes + "畫）",
+          audioText: w.reading,
+          options: choiceOpts,
+          answer: choiceOpts.indexOf(correct),
+          explanation: "「" + target.char + "」意為「" + target.meaning + "」（" + readingsDesc + "）。聯想：" + target.mnemonic
+        };
+      }
+
+      const correctWord = w.plain;
+      const distractors = pickUniqueDistractors(
+        correctWord,
+        function (item) {
+          const iw = item.words && item.words[0];
+          return iw ? iw.plain : "";
+        },
+        3
+      );
+      const choiceOpts = [correctWord].concat(distractors).sort(function () { return Math.random() - 0.5; });
+      return {
+        id: "kj-q-word-" + target.id + "-" + Date.now() + "-" + seq,
+        type: "choice",
+        kanjiId: target.id,
+        kanjiSubtype: "word",
+        prompt: "【選正確例詞】下列哪個包含 N5 漢字的詞語意思是「" + w.meaning + "」（讀音：" + w.reading + "）？",
+        audioText: w.reading,
+        options: choiceOpts,
+        answer: choiceOpts.indexOf(correctWord),
+        explanation: "「" + w.plain + "（" + w.reading + "）」的意思就是「" + w.meaning + "」，關鍵漢字為「" + target.char + "」。"
+      };
+    }
+
+    if (options.singleKanji) {
+      return ["reading", "meaning", "word"].map(function (st, idx) {
+        return makeChoiceQuestion(options.singleKanji, st, idx);
+      });
+    }
+
+    const basePool = Array.isArray(options.pool) && options.pool.length ? options.pool.slice() : allKanji.slice();
+    const todayStr = LearnJP.Storage.getTodayStr(0);
+    basePool.sort(function (a, b) {
+      const aDue = LearnJP.Storage.isCardDue(a.id, todayStr) ? 0 : LearnJP.Storage.getCardSrs(a.id) ? 2 : 1;
+      const bDue = LearnJP.Storage.isCardDue(b.id, todayStr) ? 0 : LearnJP.Storage.getCardSrs(b.id) ? 2 : 1;
+      if (aDue !== bDue) return aDue - bDue;
+      return Math.random() - 0.5;
+    });
+
+    const selected = basePool.slice(0, 6);
+    while (selected.length < 6 && allKanji.length > 0) {
+      selected.push(allKanji[selected.length % allKanji.length]);
+    }
+    const subtypeCycle = ["reading", "meaning", "word", "reading", "meaning", "word"];
+    return selected.map(function (target, idx) {
+      return makeChoiceQuestion(target, subtypeCycle[idx % subtypeCycle.length], idx);
+    });
   }
 
   function buildKanaQuizQuestions() {
@@ -2478,6 +3070,7 @@ LearnJP.App = (function () {
 
       const navBtn = e.target.closest("[data-view], [data-nav]");
       if (navBtn) {
+        stopKanjiStrokeTimer();
         ui.view = navBtn.getAttribute("data-view") || navBtn.getAttribute("data-nav");
         renderCurrentView();
         return;
@@ -2833,6 +3426,77 @@ LearnJP.App = (function () {
             xpReward: 25,
             questions: buildKanaQuizQuestions()
           });
+          return;
+        }
+        if (act === "start-kanji-quiz" || act === "start-kanji-due-quiz") {
+          stopKanjiStrokeTimer();
+          const buckets = getKanjiBuckets(ui.kanjiJlpt);
+          const pool =
+            act === "start-kanji-due-quiz" && buckets.due.length
+              ? buckets.due
+              : getFilteredKanji();
+          startQuiz({
+            title: act === "start-kanji-due-quiz" ? "📅 到期漢字 SRS 複習測驗" : "漢 N5 漢字綜合測驗",
+            mode: "kanji",
+            level: "beginner",
+            xpReward: 35,
+            questions: buildKanjiQuizQuestions({ pool: pool.length ? pool : buckets.all })
+          });
+          return;
+        }
+        if (act === "quiz-single-kanji") {
+          stopKanjiStrokeTimer();
+          const kjId = actionEl.getAttribute("data-kanji-id");
+          const target = (LearnJP.KanjiData && LearnJP.KanjiData.kanji || []).find(function (k) {
+            return k.id === kjId;
+          });
+          if (target) {
+            startQuiz({
+              title: "🎯 漢字特訓：「" + target.char + "」",
+              mode: "kanji",
+              level: "beginner",
+              xpReward: 20,
+              questions: buildKanjiQuizQuestions({ singleKanji: target })
+            });
+          }
+          return;
+        }
+        if (act === "play-kanji-strokes") {
+          const allKj = (LearnJP.KanjiData && LearnJP.KanjiData.kanji) || [];
+          const selKj = allKj.find(function (k) { return k.id === ui.selectedKanjiId; });
+          if (!selKj) return;
+          if (ui.kanjiStrokePlaying) {
+            stopKanjiStrokeTimer();
+            renderCurrentView();
+            return;
+          }
+          stopKanjiStrokeTimer();
+          ui.kanjiStrokePlaying = true;
+          ui.kanjiActiveStroke = ui.kanjiActiveStroke >= selKj.strokes || ui.kanjiActiveStroke <= 0 ? 1 : ui.kanjiActiveStroke;
+          renderCurrentView();
+          ui.kanjiStrokeTimer = setInterval(function () {
+            if (ui.view !== "kanji" || ui.selectedKanjiId !== selKj.id) {
+              stopKanjiStrokeTimer();
+              return;
+            }
+            if (ui.kanjiActiveStroke >= selKj.strokes) {
+              stopKanjiStrokeTimer();
+              renderCurrentView();
+              return;
+            }
+            ui.kanjiActiveStroke += 1;
+            renderCurrentView();
+          }, 900);
+          return;
+        }
+        if (act === "reset-kanji-filters") {
+          stopKanjiStrokeTimer();
+          ui.kanjiJlpt = "all";
+          ui.kanjiRadical = "all";
+          ui.kanjiStrokeRange = "all";
+          ui.kanjiSrsFilter = "all";
+          ui.kanjiActiveStroke = 0;
+          renderCurrentView();
           return;
         }
         if (act === "start-expansion-quiz") {
@@ -3245,6 +3909,72 @@ LearnJP.App = (function () {
         }
         return;
       }
+
+      // Kanji section interactions
+      const kjJlpt = e.target.closest("[data-kanji-jlpt]");
+      if (kjJlpt) {
+        stopKanjiStrokeTimer();
+        ui.kanjiJlpt = kjJlpt.getAttribute("data-kanji-jlpt");
+        ui.kanjiActiveStroke = 0;
+        renderCurrentView();
+        return;
+      }
+      const kjStrokes = e.target.closest("[data-kanji-strokes]");
+      if (kjStrokes) {
+        stopKanjiStrokeTimer();
+        ui.kanjiStrokeRange = kjStrokes.getAttribute("data-kanji-strokes");
+        ui.kanjiActiveStroke = 0;
+        renderCurrentView();
+        return;
+      }
+      const kjSrs = e.target.closest("[data-kanji-srs]");
+      if (kjSrs) {
+        stopKanjiStrokeTimer();
+        ui.kanjiSrsFilter = kjSrs.getAttribute("data-kanji-srs");
+        ui.kanjiActiveStroke = 0;
+        renderCurrentView();
+        return;
+      }
+      const kjCell = e.target.closest("[data-kanji-select]");
+      if (kjCell) {
+        stopKanjiStrokeTimer();
+        ui.selectedKanjiId = kjCell.getAttribute("data-kanji-select");
+        ui.kanjiActiveStroke = 0;
+        renderCurrentView();
+        return;
+      }
+      const kjStrokeStep = e.target.closest("[data-kanji-stroke-step]");
+      if (kjStrokeStep) {
+        stopKanjiStrokeTimer();
+        const allKj = (LearnJP.KanjiData && LearnJP.KanjiData.kanji) || [];
+        const selKj = allKj.find(function (k) { return k.id === ui.selectedKanjiId; });
+        if (selKj) {
+          const delta = Number(kjStrokeStep.getAttribute("data-kanji-stroke-step"));
+          let next = ui.kanjiActiveStroke + delta;
+          if (next < 1) next = selKj.strokes;
+          if (next > selKj.strokes) next = 1;
+          ui.kanjiActiveStroke = next;
+          renderCurrentView();
+        }
+        return;
+      }
+      const kjSelectStroke = e.target.closest("[data-select-stroke]");
+      if (kjSelectStroke) {
+        stopKanjiStrokeTimer();
+        ui.kanjiActiveStroke = Number(kjSelectStroke.getAttribute("data-select-stroke"));
+        renderCurrentView();
+        return;
+      }
+      const rateKanjiBtn = e.target.closest("[data-rate-kanji]");
+      if (rateKanjiBtn) {
+        const kjId = rateKanjiBtn.getAttribute("data-kanji-id");
+        const rating = rateKanjiBtn.getAttribute("data-rate-kanji");
+        const claimed = LearnJP.Storage.reviewCard(kjId, rating);
+        onQuestsClaimed(claimed);
+        showToast(rating === "again" ? "🔁 已排入明日重點複習" : "✅ 已更新漢字 SRS 排程");
+        renderCurrentView();
+        return;
+      }
     });
 
     document.addEventListener("input", function (e) {
@@ -3254,6 +3984,13 @@ LearnJP.App = (function () {
     });
 
     document.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "kanji-radical-select") {
+        stopKanjiStrokeTimer();
+        ui.kanjiRadical = e.target.value || "all";
+        ui.kanjiActiveStroke = 0;
+        renderCurrentView();
+        return;
+      }
       if (e.target && e.target.id === "gemini-key-input" && LearnJP.AiGenerator) {
         if (e.target.value && e.target.value.trim().length > 0) {
           LearnJP.AiGenerator.setApiKey(e.target.value);
@@ -3674,6 +4411,109 @@ LearnJP.runSelfTest = function () {
     assert(document.getElementById("view-container").textContent.indexOf("今天已複習完") !== -1, "Flashcards must show 今天已複習完 when due count is 0");
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
     assert(document.getElementById("view-container").textContent.indexOf("今天已複習完") !== -1, "Dashboard must show 今天已複習完 when due count is 0");
+
+    // 12. P0-2 N5 100 Kanji Dataset, Filters, Stroke Steps, 3-Type Quiz & Mistake/SRS Integration
+    assert(LearnJP.KanjiData && Array.isArray(LearnJP.KanjiData.kanji), "Missing KanjiData");
+    assert(LearnJP.KanjiData.kanji.length === 100, "Expected 100 N5 kanji, got " + LearnJP.KanjiData.kanji.length);
+    const seenKjIds = new Set();
+    const seenKjChars = new Set();
+    const cjkRe = /[\u4e00-\u9faf]/;
+    LearnJP.KanjiData.kanji.forEach(function (k, idx) {
+      assert(k.id && !seenKjIds.has(k.id), "Duplicate/missing kanji id at " + idx);
+      assert(k.char && !seenKjChars.has(k.char), "Duplicate/missing kanji char at " + idx + ": " + k.char);
+      seenKjIds.add(k.id);
+      seenKjChars.add(k.char);
+      assert(k.jlpt === "N5", k.char + " must be JLPT N5");
+      assert(k.radical && k.radicalName && k.meaning && k.mnemonic, k.char + " missing metadata");
+      assert(Number.isInteger(k.strokes) && k.strokes >= 1, k.char + " invalid strokes");
+      assert(Array.isArray(k.strokeSteps) && k.strokeSteps.length === k.strokes, k.char + " strokeSteps length (" + (k.strokeSteps ? k.strokeSteps.length : 0) + ") !== strokes (" + k.strokes + ")");
+      assert(!cjkRe.test(k.onyomiKana || ""), k.char + " onyomiKana contains kanji: " + k.onyomiKana);
+      assert(!cjkRe.test(k.kunyomiKana || ""), k.char + " kunyomiKana contains kanji: " + k.kunyomiKana);
+      assert(Array.isArray(k.words) && k.words.length >= 2, k.char + " needs >= 2 example words");
+      k.words.forEach(function (w, wi) {
+        assert(w.word && w.plain && w.reading && w.meaning, k.char + " word[" + wi + "] incomplete");
+        assert(!cjkRe.test(w.reading), k.char + " word[" + wi + "].reading contains kanji: " + w.reading);
+      });
+    });
+
+    LearnJP.Storage.resetAll();
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    const dashKanjiBtn = document.querySelector('#view-container [data-nav="kanji"]');
+    assert(dashKanjiBtn, "Dashboard missing entry link to kanji section");
+    dashKanjiBtn.click();
+    assert(document.querySelector(".kanji-layout") !== null, "Kanji view failed to render");
+
+    document.querySelector('[data-kanji-jlpt="N5"]').click();
+    const n5Cells = document.querySelectorAll(".kanji-cell");
+    assert(n5Cells.length === 100, "Expected 100 N5 kanji cells, got " + n5Cells.length);
+    n5Cells.forEach(function (cell) {
+      assert(cell.getAttribute("data-jlpt") === "N5", "Non-N5 cell rendered under N5 filter");
+    });
+
+    document.querySelector('[data-kanji-strokes="1-4"]').click();
+    const lowStrokeCells = document.querySelectorAll(".kanji-cell");
+    assert(lowStrokeCells.length > 0 && lowStrokeCells.length < 100, "Stroke filter 1-4 did not filter list");
+    lowStrokeCells.forEach(function (cell) {
+      assert(Number(cell.getAttribute("data-strokes")) <= 4, "Stroke > 4 rendered under 1-4 filter");
+    });
+
+    const radSel = document.getElementById("kanji-radical-select");
+    assert(radSel, "Missing radical select dropdown");
+    radSel.value = "日";
+    radSel.dispatchEvent(new Event("change", { bubbles: true }));
+    const sunCells = document.querySelectorAll(".kanji-cell");
+    assert(sunCells.length >= 1, "Radical filter 日 returned no cells");
+    sunCells.forEach(function (cell) {
+      assert(cell.getAttribute("data-radical") === "日", "Wrong radical rendered under 日 filter");
+    });
+
+    document.querySelector('[data-action="reset-kanji-filters"]').click();
+    assert(document.querySelectorAll(".kanji-cell").length === 100, "Reset kanji filters did not restore 100 kanji");
+    document.querySelector('[data-kanji-select="kj-n5-019"]').click();
+    assert(document.querySelector(".kanji-stroke-box") !== null, "Missing kanji stroke-order inspector");
+    assert(
+      document.querySelectorAll(".stroke-step-item").length === 4,
+      "Stroke step items mismatch for 木 (4 strokes)"
+    );
+    document.querySelector('[data-action="play-kanji-strokes"]').click();
+    assert(document.querySelector(".kanji-active-step-banner") !== null, "Stroke order player did not activate step 1");
+    document.querySelector('[data-action="play-kanji-strokes"]').click();
+
+    // Kanji 3-type quiz -> verify wrong enters mistakes & SRS again, right enters SRS good
+    document.querySelector('[data-action="start-kanji-quiz"]').click();
+    const kjModal = document.getElementById("quiz-modal");
+    assert(kjModal && !kjModal.hidden, "Kanji quiz modal failed to open");
+    const kjQuizState = LearnJP.App.getUiState().quiz;
+    assert(kjQuizState && kjQuizState.questions.length === 6, "Kanji quiz must have 6 questions");
+    const seenSubtypes = new Set();
+    kjQuizState.questions.forEach(function (kq, kqi) {
+      validateQuestion(kq, "kanjiQuiz[" + kqi + "]");
+      seenSubtypes.add(kq.kanjiSubtype);
+      assert(kq.audioText && !cjkRe.test(kq.audioText), "Kanji quiz audioText must be pure kana: " + kq.audioText);
+    });
+    assert(
+      seenSubtypes.has("reading") && seenSubtypes.has("meaning") && seenSubtypes.has("word"),
+      "Kanji quiz must cover reading, meaning, and word subtypes"
+    );
+
+    const kq0 = kjQuizState.questions[0];
+    const wrongIdx = (kq0.answer + 1) % 4;
+    kjModal.querySelector('[data-quiz-opt="' + wrongIdx + '"]').click();
+    assert(
+      LearnJP.Storage.getState().mistakes.some(function (m) { return m.question && m.question.id === kq0.id; }),
+      "Wrong kanji quiz answer was not added to Mistake Notebook"
+    );
+    const kq0Srs = LearnJP.Storage.getCardSrs(kq0.kanjiId);
+    assert(kq0Srs && kq0Srs.rating === "again" && kq0Srs.intervalDays === 1 && kq0Srs.lapses === 1, "Wrong kanji answer did not enter SRS again state");
+
+    kjModal.querySelector('[data-action="next-question"]').click();
+    const kq1 = kjQuizState.questions[1];
+    kjModal.querySelector('[data-quiz-opt="' + kq1.answer + '"]').click();
+    const kq1Srs = LearnJP.Storage.getCardSrs(kq1.kanjiId);
+    assert(kq1Srs && kq1Srs.rating === "good" && kq1Srs.intervalDays === 3, "Correct kanji answer did not advance SRS interval");
+
+    kjModal.querySelector('[data-action="close-quiz"]').click();
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");
