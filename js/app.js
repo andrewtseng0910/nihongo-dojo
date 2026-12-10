@@ -2689,7 +2689,8 @@ LearnJP.App = (function () {
             try { t = new Date(e.at).toLocaleTimeString("zh-TW", { hour12: false }); } catch (err) { t = ""; }
             var state = e.started ? "✅ 已出聲" : "❌ 未出聲" + (e.error ? "（" + e.error + "）" : "");
             var stuck = (e.wasSpeaking || e.wasPending) ? " · 播放前有卡住的語音" : "";
-            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck);
+            var voice = e.voice ? " · 語音：" + e.voice : "";
+            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck + voice);
           }).join("<br>") +
           "</div>";
       })() +
@@ -6421,6 +6422,64 @@ LearnJP.runSelfTest = function () {
     LearnJP.Audio.speak("テスト");
     assert(LearnJP.Audio.getTtsLog().length === logBefore + 1, "speak() must append one entry to the TTS log");
     assert(Array.isArray(LearnJP.Audio.getTtsLog()), "getTtsLog() must return an array");
+
+    // 18. Voice fallback: a voice that errors with synthesis-failed must be
+    // logged with its name, and the retry with the next voice is scheduled.
+    const origSS2 = window.speechSynthesis;
+    const origSU2 = window.SpeechSynthesisUtterance;
+    const origSSDesc2 = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const origSUDesc2 = Object.getOwnPropertyDescriptor(window, "SpeechSynthesisUtterance");
+    const fakeCalls = [];
+    const fakeSS = {
+      speaking: false,
+      pending: false,
+      cancel: function () {},
+      resume: function () {},
+      getVoices: function () {
+        return [
+          { name: "Bad JA", lang: "ja-JP" },
+          { name: "Good JA", lang: "ja-JP" }
+        ];
+      },
+      addEventListener: function () {},
+      speak: function (u) {
+        fakeCalls.push(u.voice ? u.voice.name : "(default)");
+        if (u.voice && u.voice.name === "Bad JA") {
+          if (u.onerror) u.onerror({ error: "synthesis-failed" });
+        } else if (u.onstart) {
+          u.onstart();
+        }
+      }
+    };
+    function FakeUtter2(text) {
+      this.text = text;
+    }
+    try {
+      Object.defineProperty(window, "speechSynthesis", { value: fakeSS, configurable: true });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { value: FakeUtter2, configurable: true });
+      const fbRes = LearnJP.Audio.speak("つぎのえきでおります。", undefined, true);
+      assert(fbRes && fbRes.supported === true, "speak() with a failing first voice must still return supported:true");
+      assert(fakeCalls.length === 1 && fakeCalls[0] === "Bad JA", "first speak attempt must use the first Japanese voice");
+      const fbLog = LearnJP.Audio.getTtsLog()[LearnJP.Audio.getTtsLog().length - 1];
+      assert(fbLog && fbLog.voice === "Bad JA (ja-JP)" && fbLog.error === "synthesis-failed", "failing voice attempt must be logged with its name and error");
+    } finally {
+      if (origSSDesc2) {
+        Object.defineProperty(window, "speechSynthesis", origSSDesc2);
+      } else {
+        try {
+          delete window.speechSynthesis;
+        } catch (e) {}
+      }
+      if (origSUDesc2) {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", origSUDesc2);
+      } else {
+        try {
+          delete window.SpeechSynthesisUtterance;
+        } catch (e) {}
+      }
+      assert(window.speechSynthesis === origSS2, "speechSynthesis was not restored after voice-fallback stubbing");
+      assert(window.SpeechSynthesisUtterance === origSU2, "SpeechSynthesisUtterance was not restored after voice-fallback stubbing");
+    }
 
     document.getElementById("btn-toggle-furigana").click();
     assert(document.body.classList.contains("hide-furigana"), "Furigana toggle failed");

@@ -115,8 +115,8 @@ LearnJP.Audio = (function () {
   }
 
   // onResult (optional 4th arg) is called once with {started:boolean, error?}:
-  // onstart -> started:true; onerror / 900ms without onstart -> started:false.
-  // Callers use it to detect a silently-blocked auto-play.
+  // onstart -> started:true; all voices tried / 3000ms without onstart ->
+  // started:false. Callers use it to detect a silently-blocked auto-play.
   function speak(jpText, slowOverride, skipMetric, onResult) {
     const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
     if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
@@ -180,41 +180,87 @@ LearnJP.Audio = (function () {
           window.speechSynthesis.cancel();
         }
       } catch (e) {}
-      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "" };
+      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "" };
       logTts(logEntry);
+      // Voice fallback chain: some Android TTS voices fail with
+      // "synthesis-failed" for a given utterance while others work, so
+      // try each Japanese voice in turn, then the browser default voice
+      // (no voice set). Only report failure once every candidate is tried.
+      let candidates = [null];
+      try {
+        const voices = getVoicesSafe();
+        const ja = voices.filter(function (v) {
+          return v.lang && v.lang.toLowerCase().indexOf("ja") === 0;
+        });
+        const exact = ja.filter(function (v) {
+          return v.lang.toLowerCase() === "ja-jp";
+        });
+        const rest = ja.filter(function (v) {
+          return v.lang.toLowerCase() !== "ja-jp";
+        });
+        const seen = {};
+        const ordered = exact.concat(rest).filter(function (v) {
+          const key = (v.name || "") + "|" + (v.lang || "");
+          if (seen[key]) return false;
+          seen[key] = true;
+          return true;
+        });
+        if (ordered.length) candidates = ordered.concat([null]);
+      } catch (e) {
+        candidates = [null];
+      }
+      const hasJaVoice = candidates.length > 1;
+      let attempt = 0;
       const doSpeak = function () {
+        if (attempt >= candidates.length) {
+          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+          return;
+        }
+        const voice = candidates[attempt++];
+        logEntry.voice = voice ? (voice.name ? voice.name + " (" + voice.lang + ")" : String(voice.lang)) : "(預設語音)";
         try {
           const utter = new window.SpeechSynthesisUtterance(cleanText);
           utter.lang = "ja-JP";
           utter.rate = useSlow ? 0.72 : 1.0;
-          const jaVoice = findJapaneseVoice();
-          if (jaVoice) {
-            utter.voice = jaVoice;
+          if (voice) {
+            utter.voice = voice;
           }
           lastTtsError = null;
           utter.onstart = function () {
             lastTtsError = null;
             logEntry.started = true;
+            logEntry.error = "";
             reportResult({ started: true });
           };
           utter.onerror = function (ev) {
-            lastTtsError = (ev && ev.error) || "speech-error";
-            logEntry.error = lastTtsError;
-            reportResult({ started: false, error: lastTtsError });
+            const err = (ev && ev.error) || "speech-error";
+            lastTtsError = err;
+            logEntry.error = err;
+            // Retry with the next voice on a synthesis failure; a cancel or
+            // interrupt is deliberate, so do not retry those.
+            if ((err === "synthesis-failed" || err === "synthesis-unavailable" || err === "audio-busy" || err === "audio-hardware" || err === "network" || err === "language-unavailable") && attempt < candidates.length) {
+              setTimeout(doSpeak, 120);
+            } else {
+              reportResult({ started: false, error: err });
+            }
           };
           window.speechSynthesis.speak(utter);
-          // If nothing starts within 1200ms (e.g. auto-play blocked without
+          // If nothing starts within 3000ms (e.g. auto-play blocked without
           // a user gesture), report it so the caller can tell the user to tap play.
           if (typeof onResult === "function") {
             setTimeout(function () {
               if (!logEntry.started) logEntry.error = logEntry.error || "not-started";
               reportResult({ started: false, error: "not-started" });
-            }, 1200);
+            }, 3000);
           }
         } catch (e) {
           lastTtsError = (e && e.message) || "speak-failed";
           logEntry.error = lastTtsError;
-          reportResult({ started: false, error: lastTtsError });
+          if (attempt < candidates.length) {
+            setTimeout(doSpeak, 120);
+          } else {
+            reportResult({ started: false, error: lastTtsError });
+          }
         }
       };
       if (wasSpeaking || wasPending) {
@@ -226,7 +272,7 @@ LearnJP.Audio = (function () {
       }
       // Still attempt to speak without a Japanese voice: a default voice
       // may still produce sound. Callers must check hasJaVoice/reason.
-      return { supported: true, hasJaVoice: Boolean(findJapaneseVoice()), reason: findJapaneseVoice() ? "ok" : "no-ja-voice" };
+      return { supported: true, hasJaVoice: hasJaVoice, reason: hasJaVoice ? "ok" : "no-ja-voice" };
     } catch (e) {
       lastTtsError = (e && e.message) || "speak-failed";
       reportResult({ started: false, error: lastTtsError });
