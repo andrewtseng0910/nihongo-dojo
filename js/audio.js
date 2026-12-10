@@ -61,6 +61,47 @@ LearnJP.Audio = (function () {
     }
   }
 
+  let activeAudioEl = null;
+
+  function playTrack(track, slowOverride, skipMetric) {
+    if (!track) return { mode: "none", supported: false };
+    if (activeAudioEl) {
+      try {
+        activeAudioEl.pause();
+        activeAudioEl.currentTime = 0;
+      } catch (e) {}
+      activeAudioEl = null;
+    }
+    if (track.audioUrl) {
+      try {
+        const el = new window.Audio(track.audioUrl);
+        const useSlow =
+          typeof slowOverride === "boolean"
+            ? slowOverride
+            : Boolean(LearnJP.Storage && LearnJP.Storage.getState().prefs.slowAudio);
+        el.playbackRate = useSlow ? 0.75 : 1.0;
+        activeAudioEl = el;
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(function () {
+            if (track.ttsText) speak(track.ttsText, slowOverride, true);
+          });
+        }
+        if (!skipMetric && LearnJP.Storage) {
+          const newlyClaimed = LearnJP.Storage.incrementDailyMetric("audioPlayed", 1);
+          if (newlyClaimed && newlyClaimed.length && LearnJP.App && typeof LearnJP.App.onQuestsClaimed === "function") {
+            LearnJP.App.onQuestsClaimed(newlyClaimed);
+          }
+        }
+        return { mode: "recorded", supported: true };
+      } catch (e) {
+        // fallback to TTS below
+      }
+    }
+    const ttsRes = speak(track.ttsText || "", slowOverride, skipMetric);
+    return { mode: "tts", supported: ttsRes.supported, hasJaVoice: ttsRes.hasJaVoice };
+  }
+
   function playSfx(type) {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -98,6 +139,7 @@ LearnJP.Audio = (function () {
 
   return {
     speak: speak,
+    playTrack: playTrack,
     playSfx: playSfx
   };
 })();

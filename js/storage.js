@@ -206,6 +206,8 @@ LearnJP.Storage = (function () {
       dailyHistory: {},
       cardMastery: {},
       mistakes: [],
+      mockDraft: null,
+      mockHistory: [],
       prefs: {
         showFurigana: true,
         slowAudio: false,
@@ -228,6 +230,11 @@ LearnJP.Storage = (function () {
       dailyHistory: parsed.dailyHistory && typeof parsed.dailyHistory === "object" ? parsed.dailyHistory : {},
       cardMastery: normalizeCardMasteryMap(parsed.cardMastery, parsed.lastActiveDate || getTodayStr(0)),
       mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
+      mockDraft:
+        parsed.mockDraft && typeof parsed.mockDraft === "object" && !Array.isArray(parsed.mockDraft) && parsed.mockDraft.examId
+          ? parsed.mockDraft
+          : null,
+      mockHistory: Array.isArray(parsed.mockHistory) ? parsed.mockHistory.slice(0, 15) : [],
       prefs: {
         showFurigana: parsed.prefs && typeof parsed.prefs.showFurigana === "boolean" ? parsed.prefs.showFurigana : true,
         slowAudio: parsed.prefs && typeof parsed.prefs.slowAudio === "boolean" ? parsed.prefs.slowAudio : false,
@@ -506,6 +513,45 @@ LearnJP.Storage = (function () {
     save();
   }
 
+  function getMockDraft() {
+    return load().mockDraft || null;
+  }
+
+  function saveMockDraft(draft) {
+    const s = load();
+    if (!draft || typeof draft !== "object" || !draft.examId) {
+      s.mockDraft = null;
+    } else {
+      s.mockDraft = JSON.parse(JSON.stringify(draft));
+    }
+    save();
+    return s.mockDraft;
+  }
+
+  function clearMockDraft() {
+    const s = load();
+    s.mockDraft = null;
+    save();
+  }
+
+  function recordMockResult(result, xpReward) {
+    const s = load();
+    s.mockDraft = null;
+    if (result && typeof result === "object") {
+      s.mockHistory = Array.isArray(s.mockHistory) ? s.mockHistory : [];
+      s.mockHistory.unshift(JSON.parse(JSON.stringify(result)));
+      if (s.mockHistory.length > 15) {
+        s.mockHistory = s.mockHistory.slice(0, 15);
+      }
+    }
+    if (xpReward && xpReward > 0) {
+      awardXp(xpReward);
+    } else {
+      save();
+    }
+    return result;
+  }
+
   function getTodayProgress() {
     const s = load();
     const today = getTodayStr(0);
@@ -570,6 +616,10 @@ LearnJP.Storage = (function () {
     setCardMastery: setCardMastery,
     addMistake: addMistake,
     resolveMistake: resolveMistake,
+    getMockDraft: getMockDraft,
+    saveMockDraft: saveMockDraft,
+    clearMockDraft: clearMockDraft,
+    recordMockResult: recordMockResult,
     getTodayProgress: getTodayProgress,
     ensureDailyEntry: ensureDailyEntry,
     exportSnapshot: exportSnapshot,

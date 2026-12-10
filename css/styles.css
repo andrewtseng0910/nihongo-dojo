@@ -1878,6 +1878,210 @@ ruby rt {
   }
 }
 
+/* =========================================================
+   P0-3 Timed JLPT N5 Mock Exam & Weakness Report
+   ========================================================= */
+.mock-draft-alert {
+  border-color: rgba(240, 140, 0, 0.45);
+  background: linear-gradient(135deg, var(--surface) 0%, rgba(255, 212, 59, 0.14) 100%);
+}
+
+.mock-topbar {
+  position: sticky;
+  top: calc(var(--header-h) + 8px);
+  z-index: 20;
+  margin-bottom: 16px;
+  border-color: rgba(59, 91, 219, 0.35);
+}
+
+.mock-timer {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+}
+
+.mock-timer.is-urgent {
+  background: rgba(224, 49, 49, 0.12);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.mock-confirm-submit {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warning);
+  background: rgba(255, 212, 59, 0.14);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.mock-exam-layout {
+  display: grid;
+  grid-template-columns: 1fr 270px;
+  gap: 18px;
+  align-items: start;
+}
+
+.mock-passage-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border-left: 4px solid var(--primary);
+  margin-bottom: 14px;
+}
+
+.mock-passage-title {
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: var(--primary);
+  margin-bottom: 6px;
+}
+
+.mock-passage-body {
+  font-size: 0.98rem;
+  line-height: 1.85;
+}
+
+.mock-listening-panel {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.mock-tts-notice {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 212, 59, 0.14);
+  border: 1px solid rgba(240, 140, 0, 0.35);
+}
+
+.mock-palette-card {
+  position: sticky;
+  top: calc(var(--header-h) + 128px);
+}
+
+.mock-palette {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.mock-q-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  padding: 7px 4px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.mock-q-pill.answered {
+  background: var(--primary-soft);
+  border-color: rgba(59, 91, 219, 0.45);
+  color: var(--primary);
+}
+
+.mock-q-pill.current {
+  box-shadow: 0 0 0 2px var(--primary);
+  border-color: var(--primary);
+  font-weight: 900;
+}
+
+.mock-report-hero {
+  border-color: rgba(59, 91, 219, 0.32);
+  background: linear-gradient(135deg, var(--surface) 0%, var(--bg-elevated) 100%);
+}
+
+.mock-threshold-box {
+  min-width: 280px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mock-th-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  font-size: 0.86rem;
+}
+
+.mock-sec-report-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+
+.mock-wrong-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mock-wrong-item {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.mock-quote-line {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.92rem;
+  line-height: 1.7;
+  margin: 6px 0;
+}
+
+.mock-remediation-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+@media (max-width: 960px) {
+  .mock-exam-layout {
+    grid-template-columns: 1fr;
+  }
+  .mock-palette-card {
+    position: static;
+  }
+  .mock-palette {
+    grid-template-columns: repeat(8, 1fr);
+  }
+  .mock-sec-report-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .ai-new-unit-card {
   display: flex;
   flex-direction: column;

@@ -1,4 +1,4 @@
-const CACHE_NAME = "nihongo-dojo-v8";
+const CACHE_NAME = "nihongo-dojo-v9";
 
 const APP_SHELL_FILES = [
   "./",
@@ -12,6 +12,7 @@ const APP_SHELL_FILES = [
   "./js/data-challenges.js",
   "./js/data-courses-extra.js",
   "./js/data-textbook.js",
+  "./js/data-mock-n5.js",
   "./js/storage.js",
   "./js/audio.js",
   "./js/cloud-sync.js",

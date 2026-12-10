@@ -33,6 +33,8 @@ LearnJP.App = (function () {
     syncing: false,
     lastSyncCode: "",
     countdownTimer: null,
+    mock: null,
+    mockTimer: null,
     quiz: null,
     placement: null
   };
@@ -292,6 +294,253 @@ LearnJP.App = (function () {
       ui.kanjiStrokeTimer = null;
     }
     ui.kanjiStrokePlaying = false;
+  }
+
+  function formatMmSs(totalSec) {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const mm = Math.floor(s / 60);
+    const ss = s % 60;
+    return (mm < 10 ? "0" + mm : String(mm)) + ":" + (ss < 10 ? "0" + ss : String(ss));
+  }
+
+  function getActiveMockExamDef(examId) {
+    const exams = (LearnJP.MockExamData && LearnJP.MockExamData.exams) || [];
+    if (examId) {
+      const found = exams.find(function (ex) { return ex.id === examId; });
+      if (found) return found;
+    }
+    return exams[0] || null;
+  }
+
+  function stopMockTimer() {
+    if (ui.mockTimer) {
+      clearInterval(ui.mockTimer);
+      ui.mockTimer = null;
+    }
+  }
+
+  function persistMockDraftNow() {
+    if (!ui.mock || ui.mock.phase !== "running") return;
+    LearnJP.Storage.saveMockDraft({
+      examId: ui.mock.examId,
+      currentIndex: ui.mock.currentIndex,
+      answers: ui.mock.answers,
+      playsUsed: ui.mock.playsUsed,
+      remainingSeconds: ui.mock.remainingSeconds,
+      startedAt: ui.mock.startedAt,
+      updatedAt: Date.now()
+    });
+  }
+
+  function pauseMockExamSilent() {
+    if (ui.mock && ui.mock.phase === "running") {
+      stopMockTimer();
+      persistMockDraftNow();
+      ui.mock = { phase: "hub" };
+    }
+  }
+
+  function startMockTimer() {
+    stopMockTimer();
+    if (!ui.mock || ui.mock.phase !== "running") return;
+    if (window.location.search.indexOf("selftest=1") !== -1) return;
+    ui.mockTimer = setInterval(function () {
+      if (!ui.mock || ui.mock.phase !== "running" || ui.view !== "mock") {
+        pauseMockExamSilent();
+        return;
+      }
+      ui.mock.remainingSeconds = Math.max(0, ui.mock.remainingSeconds - 1);
+      const timerEl = byId("mock-timer-label");
+      if (timerEl) {
+        timerEl.textContent = "⏱️ " + formatMmSs(ui.mock.remainingSeconds);
+        timerEl.classList.toggle("is-urgent", ui.mock.remainingSeconds <= 300);
+      }
+      if (ui.mock.remainingSeconds % 5 === 0) {
+        persistMockDraftNow();
+      }
+      if (ui.mock.remainingSeconds <= 0) {
+        stopMockTimer();
+        submitMockExam(true);
+      }
+    }, 1000);
+  }
+
+  function beginMockExam(useDraft) {
+    const draft = useDraft ? LearnJP.Storage.getMockDraft() : null;
+    const exam = getActiveMockExamDef(draft && draft.examId);
+    if (!exam) return;
+    stopMockTimer();
+    const totalSeconds = (exam.durationMinutes || 30) * 60;
+    ui.mock = {
+      phase: "running",
+      examId: exam.id,
+      currentIndex: draft && Number.isInteger(draft.currentIndex) ? Math.min(exam.questions.length - 1, Math.max(0, draft.currentIndex)) : 0,
+      answers: draft && draft.answers && typeof draft.answers === "object" ? JSON.parse(JSON.stringify(draft.answers)) : {},
+      playsUsed: draft && draft.playsUsed && typeof draft.playsUsed === "object" ? JSON.parse(JSON.stringify(draft.playsUsed)) : {},
+      remainingSeconds:
+        draft && Number.isFinite(draft.remainingSeconds) && draft.remainingSeconds > 0
+          ? Math.min(totalSeconds, Math.floor(draft.remainingSeconds))
+          : totalSeconds,
+      startedAt: draft && draft.startedAt ? draft.startedAt : LearnJP.Storage.getTodayStr(0),
+      confirmingSubmit: false
+    };
+    persistMockDraftNow();
+    ui.view = "mock";
+    renderCurrentView();
+    startMockTimer();
+  }
+
+  function buildMockReportFromAnswers(exam, answersMap, elapsedSeconds, completedAt) {
+    const ans = answersMap || {};
+    const sectionMap = {};
+    exam.sections.forEach(function (sec) {
+      sectionMap[sec.id] = {
+        id: sec.id,
+        title: sec.title,
+        shortTitle: sec.shortTitle,
+        icon: sec.icon,
+        scaledMax: sec.scaledMax,
+        correct: 0,
+        total: 0,
+        pct: 0,
+        scaled: 0,
+        advice: ""
+      };
+    });
+
+    let totalCorrect = 0;
+    const wrongQuestionIds = [];
+
+    exam.questions.forEach(function (q) {
+      const sObj = sectionMap[q.section];
+      if (sObj) sObj.total += 1;
+      const chosen = Object.prototype.hasOwnProperty.call(ans, q.id) ? ans[q.id] : null;
+      if (chosen === q.answer) {
+        totalCorrect += 1;
+        if (sObj) sObj.correct += 1;
+      } else {
+        wrongQuestionIds.push(q.id);
+      }
+    });
+
+    const sectionAdviceCatalog = {
+      vocab: {
+        weak: "建議優先前往「N5 漢字專區」與「單字閃卡」補強特殊日期訓讀、長短音與高頻名詞。",
+        mid: "基礎字彙已有一定掌握，可透過 SRS 到期複習鞏固易混淆漢字讀音與な形容詞。",
+        strong: "文字・語彙表現非常紮實！持續維持每日 SRS 閃卡複習即可穩定拿分。"
+      },
+      grammar: {
+        weak: "建議重讀「初學講義 第 3–7 章」（こそあど、十大核心助詞、形容詞過去否定與動詞て形／ない形）。",
+        mid: "核心句型大致理解，建議針對助詞（に／で／が）與語序重組（★星號題）加強練習。",
+        strong: "N5 文法架構相當穩固！可進階挑戰中級 N4 條件句與授受表現。"
+      },
+      reading: {
+        weak: "閱讀短文時建議先圈出「時間、地點、轉折詞（が／から）」，再比對題目問的是哪一天或哪個條件。",
+        mid: "能抓到文章大意，留意告示類文章的「例外日期」與但書細節即可再提分。",
+        strong: "讀解速度與細節掌握度極佳，已具備挑戰更長篇日語短文的實力！"
+      },
+      listening: {
+        weak: "建議多利用「慢速朗讀 (0.72x)」搭配聽力逐字稿重聽時刻、金額數量詞與否定句尾（〜ません／〜ないで）。",
+        mid: "能聽懂關鍵單字，作答時可特別留意對話最後一句的「最終決定」或「時間變更」。",
+        strong: "聽力理解表現優異！對數字、時間與情境應對掌握得很準確。"
+      }
+    };
+
+    exam.sections.forEach(function (sec) {
+      const sObj = sectionMap[sec.id];
+      sObj.pct = sObj.total > 0 ? Math.round((sObj.correct / sObj.total) * 100) : 0;
+      sObj.scaled = sObj.total > 0 ? Math.round((sObj.correct / sObj.total) * sec.scaledMax) : 0;
+      const advSet = sectionAdviceCatalog[sec.id] || sectionAdviceCatalog.vocab;
+      sObj.advice = sObj.pct < 60 ? advSet.weak : sObj.pct < 80 ? advSet.mid : advSet.strong;
+    });
+
+    const langReadingScaled =
+      (sectionMap.vocab ? sectionMap.vocab.scaled : 0) +
+      (sectionMap.grammar ? sectionMap.grammar.scaled : 0) +
+      (sectionMap.reading ? sectionMap.reading.scaled : 0);
+    const listeningScaled = sectionMap.listening ? sectionMap.listening.scaled : 0;
+    const scaledTotal = langReadingScaled + listeningScaled;
+    const th = exam.thresholds;
+    const passTotal = scaledTotal >= th.passScaledTotal;
+    const passLangReading = langReadingScaled >= th.langReadingMinPass;
+    const passListening = listeningScaled >= th.listeningMinPass;
+    const passed = passTotal && passLangReading && passListening;
+
+    return {
+      examId: exam.id,
+      completedAt: completedAt || LearnJP.Storage.getTodayStr(0),
+      elapsedSeconds: elapsedSeconds,
+      totalCorrect: totalCorrect,
+      totalQuestions: exam.questions.length,
+      accuracyPct: Math.round((totalCorrect / exam.questions.length) * 100),
+      scaledTotal: scaledTotal,
+      langReadingScaled: langReadingScaled,
+      listeningScaled: listeningScaled,
+      passTotal: passTotal,
+      passLangReading: passLangReading,
+      passListening: passListening,
+      passed: passed,
+      sections: sectionMap,
+      answers: JSON.parse(JSON.stringify(ans)),
+      wrongQuestionIds: wrongQuestionIds
+    };
+  }
+
+  function submitMockExam(autoTimeUp) {
+    if (!ui.mock || ui.mock.phase !== "running") return;
+    stopMockTimer();
+    const exam = getActiveMockExamDef(ui.mock.examId);
+    if (!exam) return;
+
+    const totalSec = (exam.durationMinutes || 30) * 60;
+    const elapsed = Math.max(1, totalSec - (ui.mock.remainingSeconds || 0));
+    const report = buildMockReportFromAnswers(exam, ui.mock.answers, elapsed, LearnJP.Storage.getTodayStr(0));
+    const tracks = (LearnJP.MockExamData && LearnJP.MockExamData.audioTracks) || {};
+
+    // Automatically enroll every wrong/unanswered question into Mistake Notebook AND P0-1 SRS
+    exam.questions.forEach(function (q) {
+      const chosen = Object.prototype.hasOwnProperty.call(ui.mock.answers, q.id) ? ui.mock.answers[q.id] : null;
+      const isRight = chosen === q.answer;
+      if (!isRight) {
+        const track = q.audioTrackId ? tracks[q.audioTrackId] : null;
+        const mistakeSnapshot = {
+          id: q.id,
+          type: q.section === "listening" ? "listening" : "choice",
+          prompt: "【N5模考・" + q.section.toUpperCase() + "】" + q.prompt,
+          jpSentence: q.jpSentence || (q.passageTitle ? q.passageTitle : ""),
+          audioText: track ? track.ttsText : "",
+          options: q.options.slice(),
+          answer: q.answer,
+          explanation: q.explanation
+        };
+        LearnJP.Storage.addMistake(mistakeSnapshot, "beginner", exam.title);
+        if (q.links && q.links.flashcardId) {
+          LearnJP.Storage.reviewCard(q.links.flashcardId, "again");
+        }
+        if (q.links && q.links.kanjiId) {
+          LearnJP.Storage.reviewCard(q.links.kanjiId, "again");
+        }
+      } else if (q.links && q.links.flashcardId) {
+        if (!LearnJP.Storage.getCardSrs(q.links.flashcardId) || LearnJP.Storage.isCardDue(q.links.flashcardId)) {
+          LearnJP.Storage.reviewCard(q.links.flashcardId, "good");
+        }
+      }
+    });
+
+    LearnJP.Storage.recordMockResult(report, exam.xpReward || 120);
+    LearnJP.Audio.playSfx("complete");
+    ui.mock = {
+      phase: "report",
+      examId: exam.id,
+      report: report
+    };
+    if (autoTimeUp) {
+      showToast("⏰ 考試時間到！已自動交卷並產出弱點分析報告。");
+    } else {
+      showToast("📊 已完成交卷！錯題已自動加入錯題本與 SRS 複習排程。");
+    }
+    renderCurrentView();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function getKanjiBuckets(jlptFilter, todayOverride) {
@@ -624,6 +873,9 @@ LearnJP.App = (function () {
     const expr = bundle.expression;
 
     const tbChapters = (LearnJP.TextbookData && LearnJP.TextbookData.chapters) || [];
+    const mockDraft = LearnJP.Storage.getMockDraft();
+    const mockHistory = state.mockHistory || [];
+    const latestMock = mockHistory[0] || null;
     const tbDoneCount = tbChapters.filter(function (ch) {
       return Boolean(state.completedChapters && state.completedChapters[ch.id]);
     }).length;
@@ -647,6 +899,7 @@ LearnJP.App = (function () {
       '<button type="button" class="btn btn-sm btn-ghost" data-action="open-placement">🎯 30秒程度測驗</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="textbook">📘 初學系統講義 (8章)</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="kanji">漢 N5 漢字專區 (100字)</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-nav="mock">📝 N5 計時模擬考</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="courses">🗺️ 查看「' +
       LearnJP.escapeHtml(levelMeta.shortName) +
       '」全部單元</button>' +
@@ -770,6 +1023,26 @@ LearnJP.App = (function () {
           "</div>" +
           "</section>"
         : "") +
+      // Incomplete Mock Exam Resume Alert (if user left mid-exam)
+      (mockDraft
+        ? '<section class="card mock-draft-alert col-12">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+          "<div>" +
+          '<span class="badge badge-warning">⏳ 模擬考未完成（尚未計分）</span>' +
+          '<div style="font-weight:800;font-size:1.05rem;margin-top:6px">你有一份進行中的「N5 完整計時模擬考」尚未交卷</div>' +
+          '<div style="font-size:0.86rem;color:var(--text-muted);margin-top:2px">已作答 ' +
+          Object.keys(mockDraft.answers || {}).length +
+          " / 32 題 · 剩餘時間 " +
+          formatMmSs(mockDraft.remainingSeconds) +
+          "（中途離開不會判 0 分，可隨時繼續作答）</div>" +
+          "</div>" +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-primary" data-action="resume-mock-exam">▶️ 繼續作答模考 →</button>' +
+          '<button type="button" class="btn btn-ghost" data-nav="mock">查看模考專區</button>' +
+          "</div>" +
+          "</div>" +
+          "</section>"
+        : "") +
       // SRS Due Section
       srsDueSectionHtml +
       // Quick Jump Cards
@@ -842,6 +1115,24 @@ LearnJP.App = (function () {
       '<span style="font-size:0.84rem;color:var(--text-muted)">部首拆解・筆順步驟圖・聯想記憶・三種題型接 SRS</span>' +
       '<div style="margin-top:auto;padding-top:6px">' +
       '<button type="button" class="btn btn-sm btn-primary" data-nav="kanji">進入漢字專區 →</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="quick-tile">' +
+      '<span class="badge ' +
+      (mockDraft ? "badge-warning" : latestMock ? (latestMock.passed ? "badge-success" : "badge-intermediate") : "badge-neutral") +
+      '">' +
+      (mockDraft
+        ? "⏳ 模考未完成"
+        : latestMock
+        ? "最近得分 " + latestMock.scaledTotal + "/180"
+        : "JLPT N5 模擬考") +
+      "</span>" +
+      "<strong>📝 N5 計時模擬考</strong>" +
+      '<span style="font-size:0.84rem;color:var(--text-muted)">語彙・文法・讀解・聽力四部分計時評量與弱點報告</span>' +
+      '<div style="margin-top:auto;padding-top:6px">' +
+      '<button type="button" class="btn btn-sm btn-accent" data-nav="mock">' +
+      (mockDraft ? "繼續未完成模考 →" : "前往模擬考 →") +
+      "</button>" +
       "</div>" +
       "</div>" +
       "</div>" +
@@ -2331,6 +2622,632 @@ LearnJP.App = (function () {
     );
   }
 
+  // ==================== View 2B: Timed JLPT N5 Mock Exam & Weakness Report ====================
+  function renderMockExam() {
+    const state = LearnJP.Storage.getState();
+    const exam = getActiveMockExamDef();
+    if (!exam) {
+      return '<div class="card"><p>找不到模擬考題庫資料。</p></div>';
+    }
+    const tracks = (LearnJP.MockExamData && LearnJP.MockExamData.audioTracks) || {};
+    const draft = LearnJP.Storage.getMockDraft();
+    const history = state.mockHistory || [];
+
+    // 1. Post-Exam Report View
+    if (ui.mock && ui.mock.phase === "report" && ui.mock.report) {
+      const rep = ui.mock.report;
+      const th = exam.thresholds;
+
+      // Sort sections ascending by pct to pinpoint weakest areas
+      const sortedSecs = exam.sections
+        .map(function (s) { return rep.sections[s.id]; })
+        .filter(Boolean)
+        .slice()
+        .sort(function (a, b) { return a.pct - b.pct; });
+      const weakest = sortedSecs[0];
+
+      const sectionCardsHtml = exam.sections
+        .map(function (sec) {
+          const sRes = rep.sections[sec.id] || { correct: 0, total: 8, pct: 0, scaled: 0, advice: "" };
+          const statusBadge =
+            sRes.pct >= 75
+              ? '<span class="badge badge-success">🌟 表現優異 (' + sRes.pct + "%)</span>"
+              : sRes.pct >= th.sectionMasteryPct
+              ? '<span class="badge badge-intermediate">👍 穩定達標 (' + sRes.pct + "%)</span>"
+              : '<span class="badge badge-warning">⚠️ 建議優先補強 (' + sRes.pct + "%)</span>";
+          return (
+            '<div class="card mock-sec-report-card">' +
+            '<div class="card-title-row" style="margin-bottom:6px">' +
+            "<strong>" +
+            sec.icon +
+            " " +
+            LearnJP.escapeHtml(sec.shortTitle) +
+            "</strong>" +
+            statusBadge +
+            "</div>" +
+            '<div style="font-size:1.3rem;font-weight:800;margin:4px 0">' +
+            sRes.scaled +
+            " <span style=\"font-size:0.85rem;color:var(--text-muted);font-weight:600\">/ " +
+            sec.scaledMax +
+            " 分（答對 " +
+            sRes.correct +
+            "/" +
+            sRes.total +
+            " 題）</span></div>" +
+            '<div class="progress-track" style="margin:8px 0"><div class="progress-fill ' +
+            (sRes.pct >= th.sectionMasteryPct ? "success" : "") +
+            '" style="width:' +
+            sRes.pct +
+            '%"></div></div>' +
+            '<p style="margin:6px 0 0;font-size:0.84rem;color:var(--text-muted)">' +
+            LearnJP.escapeHtml(sRes.advice) +
+            "</p>" +
+            "</div>"
+          );
+        })
+        .join("");
+
+      const wrongQuestions = exam.questions.filter(function (q) {
+        const chosen = rep.answers && Object.prototype.hasOwnProperty.call(rep.answers, q.id) ? rep.answers[q.id] : null;
+        return chosen !== q.answer;
+      });
+
+      const wrongListHtml = wrongQuestions.length
+        ? wrongQuestions
+            .map(function (q) {
+              const qNum = exam.questions.indexOf(q) + 1;
+              const secMeta = exam.sections.find(function (s) { return s.id === q.section; });
+              const chosen = rep.answers && Object.prototype.hasOwnProperty.call(rep.answers, q.id) ? rep.answers[q.id] : null;
+              const chosenText = chosen !== null && q.options[chosen] !== undefined ? q.options[chosen] : "（未作答）";
+              const correctText = q.options[q.answer];
+              const track = q.audioTrackId ? tracks[q.audioTrackId] : null;
+
+              const unitObj = q.links && q.links.unitId
+                ? LearnJP.CourseData.units.find(function (u) { return u.id === q.links.unitId; })
+                : null;
+              const chObj = q.links && q.links.chapterId && LearnJP.TextbookData
+                ? LearnJP.TextbookData.chapters.find(function (c) { return c.id === q.links.chapterId; })
+                : null;
+              const fcObj = q.links && q.links.flashcardId
+                ? LearnJP.CourseData.flashcards.find(function (f) { return f.id === q.links.flashcardId; })
+                : null;
+              const kjObj = q.links && q.links.kanjiId && LearnJP.KanjiData
+                ? LearnJP.KanjiData.kanji.find(function (k) { return k.id === q.links.kanjiId; })
+                : null;
+
+              return (
+                '<div class="mock-wrong-item">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+                '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+                '<span class="badge badge-neutral">第 ' +
+                qNum +
+                " 題</span>" +
+                '<span class="badge badge-beginner">' +
+                (secMeta ? secMeta.icon + " " + LearnJP.escapeHtml(secMeta.shortTitle) : LearnJP.escapeHtml(q.section)) +
+                "</span>" +
+                "</div>" +
+                (track
+                  ? '<button type="button" class="btn-audio" data-action="replay-report-track" data-track-id="' +
+                    LearnJP.escapeHtml(track.id) +
+                    '">🔊 重聽合成語音</button>'
+                  : "") +
+                "</div>" +
+                '<div style="font-weight:800;margin-bottom:6px">' +
+                LearnJP.escapeHtml(q.prompt) +
+                "</div>" +
+                (q.jpSentence
+                  ? '<div class="mock-quote-line">' + LearnJP.formatRuby(q.jpSentence) + "</div>"
+                  : "") +
+                (track && track.transcriptJp
+                  ? '<div class="mock-quote-line"><strong>聽力逐字稿：</strong><br>' +
+                    LearnJP.formatRuby(track.transcriptJp).replace(/\n/g, "<br>") +
+                    "</div>"
+                  : "") +
+                '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:0.9rem;margin:8px 0">' +
+                '<span style="color:var(--danger);font-weight:700">❌ 你的作答：' +
+                (chosen !== null ? LearnJP.formatRuby(chosenText) : LearnJP.escapeHtml(chosenText)) +
+                "</span>" +
+                '<span style="color:var(--success);font-weight:800">✅ 正確答案：' +
+                LearnJP.formatRuby(correctText) +
+                "</span>" +
+                "</div>" +
+                '<div style="font-size:0.86rem;color:var(--text-muted);margin-bottom:10px">' +
+                LearnJP.escapeHtml(q.explanation) +
+                "</div>" +
+                '<div class="mock-remediation-links">' +
+                '<span style="font-size:0.78rem;color:var(--text-subtle);font-weight:700">🔗 對照補強資源：</span>' +
+                (unitObj
+                  ? '<button type="button" class="btn btn-sm btn-ghost" data-action="mock-jump-unit" data-unit="' +
+                    LearnJP.escapeHtml(unitObj.id) +
+                    '">🗺️ 單元：' +
+                    LearnJP.escapeHtml(unitObj.title) +
+                    "</button>"
+                  : "") +
+                (chObj
+                  ? '<button type="button" class="btn btn-sm btn-ghost" data-action="open-textbook-chapter" data-chapter="' +
+                    LearnJP.escapeHtml(chObj.id) +
+                    '">📘 講義第 ' +
+                    chObj.chapterNum +
+                    " 章</button>"
+                  : "") +
+                (fcObj
+                  ? '<button type="button" class="btn btn-sm btn-ghost" data-action="mock-jump-flashcard" data-fc-id="' +
+                    LearnJP.escapeHtml(fcObj.id) +
+                    '">🗂️ 閃卡：' +
+                    LearnJP.escapeHtml(LearnJP.stripRuby(fcObj.word)) +
+                    "</button>"
+                  : "") +
+                (kjObj
+                  ? '<button type="button" class="btn btn-sm btn-ghost" data-action="mock-jump-kanji" data-kanji-id="' +
+                    LearnJP.escapeHtml(kjObj.id) +
+                    '">漢 漢字「' +
+                    LearnJP.escapeHtml(kjObj.char) +
+                    "」</button>"
+                  : "") +
+                "</div>" +
+                "</div>"
+              );
+            })
+            .join("")
+        : '<div class="card" style="text-align:center;padding:30px">' +
+          '<div style="font-size:2.4rem">🏆</div>' +
+          "<h3>恭喜全部答對！本次模擬考 0 錯題！</h3>" +
+          "</div>";
+
+      return (
+        '<div class="section-header">' +
+        "<div>" +
+        '<h1 class="section-title">📊 ' +
+        LearnJP.escapeHtml(exam.title) +
+        " — 診斷與弱點報告</h1>" +
+        '<p class="section-desc">交卷日期：' +
+        LearnJP.escapeHtml(rep.completedAt) +
+        " · 作答耗時：" +
+        formatMmSs(rep.elapsedSeconds) +
+        " · 原創模擬評量（非官方考古題）</p>" +
+        "</div>" +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-ghost" data-action="back-mock-hub">← 返回模考首頁</button>' +
+        '<button type="button" class="btn btn-primary" data-action="start-fresh-mock-exam">🔄 重新挑戰模考</button>' +
+        "</div>" +
+        "</div>" +
+        // Overall Score & Threshold Comparison Card
+        '<div class="card mock-report-hero">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap">' +
+        "<div>" +
+        '<span class="badge ' +
+        (rep.passed ? "badge-success" : "badge-warning") +
+        '" style="font-size:0.9rem;padding:5px 12px">' +
+        (rep.passed
+          ? "🎉 判定：達到 N5 模擬合格門檻！"
+          : !rep.passTotal
+          ? "⚠️ 判定：未達總分門檻（距離 80 分合格線還差 " + (th.passScaledTotal - rep.scaledTotal) + " 分）"
+          : "⚠️ 判定：總分達標，但有單項未達最低門檻（偏科警示）") +
+        "</span>" +
+        '<div style="font-size:2.4rem;font-weight:900;margin:10px 0 4px">' +
+        rep.scaledTotal +
+        ' <span style="font-size:1.05rem;color:var(--text-muted);font-weight:700">/ ' +
+        th.maxScaledTotal +
+        " 分（答對 " +
+        rep.totalCorrect +
+        " / " +
+        rep.totalQuestions +
+        " 題 · " +
+        rep.accuracyPct +
+        "%）</span></div>" +
+        '<p style="margin:0;font-size:0.9rem;color:var(--text-muted)">' +
+        (wrongQuestions.length > 0
+          ? "✅ 本次 " + wrongQuestions.length + " 道錯題已自動收錄至「錯題複習本」，並已將關聯單字卡／漢字排入「SRS 明日重點複習」。"
+          : "🌟 四大部分全數答對，表現無可挑剔！") +
+        "</p>" +
+        "</div>" +
+        '<div class="mock-threshold-box">' +
+        '<div class="mock-th-row"><span>總分合格門檻（≥ ' +
+        th.passScaledTotal +
+        "/180）</span><strong style=\"color:" +
+        (rep.passTotal ? "var(--success)" : "var(--danger)") +
+        '">' +
+        rep.scaledTotal +
+        " 分 " +
+        (rep.passTotal ? "✅" : "❌") +
+        "</strong></div>" +
+        '<div class="mock-th-row"><span>言語知識・讀解低標（≥ ' +
+        th.langReadingMinPass +
+        "/120）</span><strong style=\"color:" +
+        (rep.passLangReading ? "var(--success)" : "var(--danger)") +
+        '">' +
+        rep.langReadingScaled +
+        " 分 " +
+        (rep.passLangReading ? "✅" : "❌") +
+        "</strong></div>" +
+        '<div class="mock-th-row"><span>聽解低標（≥ ' +
+        th.listeningMinPass +
+        "/60）</span><strong style=\"color:" +
+        (rep.passListening ? "var(--success)" : "var(--danger)") +
+        '">' +
+        rep.listeningScaled +
+        " 分 " +
+        (rep.passListening ? "✅" : "❌") +
+        "</strong></div>" +
+        "</div>" +
+        "</div>" +
+        "</div>" +
+        // 4-Section Score Breakdown
+        '<h2 style="margin:20px 0 10px;font-size:1.15rem">📌 四大部分得分與弱點診斷建議</h2>' +
+        '<div class="mock-sec-report-grid">' +
+        sectionCardsHtml +
+        "</div>" +
+        (weakest && weakest.pct < 85
+          ? '<div class="card" style="margin-top:14px;border-color:rgba(59,91,219,0.3);background:var(--primary-soft)">' +
+            "<strong>🎯 綜合弱點優先行動建議：</strong>" +
+            '<p style="margin:6px 0 0;font-size:0.9rem">本次得分率最低的部分為「<strong>' +
+            LearnJP.escapeHtml(weakest.shortTitle) +
+            "（" +
+            weakest.pct +
+            "%）</strong>」。" +
+            LearnJP.escapeHtml(weakest.advice) +
+            " 建議現在直接點擊下方錯題清單的「單元／講義／閃卡」連結逐題補強！</p>" +
+            "</div>"
+          : "") +
+        // Detailed Wrong Questions List with 1-click Remediation Links
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:22px 0 10px">' +
+        '<h2 style="margin:0;font-size:1.15rem">📝 錯題詳解與對照學習連結（共 ' +
+        wrongQuestions.length +
+        " 題）</h2>" +
+        (wrongQuestions.length > 0
+          ? '<button type="button" class="btn btn-sm btn-accent" data-action="open-mistakes">📓 前往錯題複習本重練 →</button>'
+          : "") +
+        "</div>" +
+        '<div class="mock-wrong-list">' +
+        wrongListHtml +
+        "</div>"
+      );
+    }
+
+    // 2. Active Timed Exam View
+    if (ui.mock && ui.mock.phase === "running") {
+      const m = ui.mock;
+      const q = exam.questions[m.currentIndex];
+      const total = exam.questions.length;
+      const answeredCount = Object.keys(m.answers).length;
+      const unansweredCount = total - answeredCount;
+      const curSec = exam.sections.find(function (s) { return s.id === q.section; }) || exam.sections[0];
+      const chosenOpt = Object.prototype.hasOwnProperty.call(m.answers, q.id) ? m.answers[q.id] : null;
+
+      const secTabsHtml = exam.sections
+        .map(function (sec) {
+          const secQs = exam.questions.filter(function (item) { return item.section === sec.id; });
+          const firstIdx = exam.questions.indexOf(secQs[0]);
+          const secAns = secQs.filter(function (item) {
+            return Object.prototype.hasOwnProperty.call(m.answers, item.id);
+          }).length;
+          return (
+            '<button type="button" class="subtab-btn ' +
+            (q.section === sec.id ? "active" : "") +
+            '" data-mock-jump="' +
+            firstIdx +
+            '">' +
+            sec.icon +
+            " " +
+            LearnJP.escapeHtml(sec.shortTitle) +
+            " (" +
+            secAns +
+            "/" +
+            secQs.length +
+            ")</button>"
+          );
+        })
+        .join("");
+
+      let stemExtraHtml = "";
+      if (q.passageJp) {
+        stemExtraHtml +=
+          '<div class="mock-passage-box">' +
+          '<div class="mock-passage-title">' +
+          LearnJP.escapeHtml(q.passageTitle || "讀解文章") +
+          "</div>" +
+          '<div class="mock-passage-body">' +
+          LearnJP.formatRuby(q.passageJp).replace(/\n/g, "<br>") +
+          "</div>" +
+          "</div>";
+      }
+      if (q.jpSentence) {
+        stemExtraHtml +=
+          '<div class="quiz-jp-box"><span>' +
+          LearnJP.formatRuby(q.jpSentence) +
+          "</span></div>";
+      }
+      if (q.section === "listening") {
+        const track = q.audioTrackId ? tracks[q.audioTrackId] : null;
+        const maxPlays = exam.maxListeningPlays || 2;
+        const used = m.playsUsed[q.id] || 0;
+        const remainingPlays = Math.max(0, maxPlays - used);
+        stemExtraHtml +=
+          '<div class="mock-listening-panel">' +
+          '<div class="mock-tts-notice">⚠️ <strong>音檔說明：</strong>目前為瀏覽器合成語音（TTS），非真人錄音（題目與音檔已分離建檔，日後可替換真人音檔）。模擬正式考試，每題限聽 <strong>' +
+          maxPlays +
+          " 次</strong>。</div>" +
+          '<div style="display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:10px">' +
+          '<button type="button" class="btn ' +
+          (remainingPlays > 0 ? "btn-primary" : "btn-ghost") +
+          '" data-action="play-mock-audio" data-qid="' +
+          LearnJP.escapeHtml(q.id) +
+          '" ' +
+          (remainingPlays <= 0 ? "disabled" : "") +
+          ">" +
+          (remainingPlays > 0
+            ? "🔊 播放聽力題音檔（剩餘 " + remainingPlays + " / " + maxPlays + " 次）"
+            : "🔒 已達播放上限（已播 " + maxPlays + " / " + maxPlays + " 次）") +
+          "</button>" +
+          (track && track.scene
+            ? '<span class="badge badge-neutral">情境：' + LearnJP.escapeHtml(track.scene) + "</span>"
+            : "") +
+          "</div>" +
+          "</div>";
+      }
+
+      const optsHtml = q.options
+        .map(function (opt, idx) {
+          const isSel = chosenOpt === idx;
+          return (
+            '<button type="button" class="quiz-option ' +
+            (isSel ? "selected" : "") +
+            '" data-mock-opt="' +
+            idx +
+            '">' +
+            '<span class="option-index">' +
+            String.fromCharCode(65 + idx) +
+            "</span>" +
+            "<span>" +
+            LearnJP.formatRuby(opt) +
+            "</span>" +
+            "</button>"
+          );
+        })
+        .join("");
+
+      const paletteHtml = exam.questions
+        .map(function (item, idx) {
+          const isAns = Object.prototype.hasOwnProperty.call(m.answers, item.id);
+          const isCur = idx === m.currentIndex;
+          return (
+            '<button type="button" class="mock-q-pill ' +
+            (isCur ? "current " : "") +
+            (isAns ? "answered" : "") +
+            '" data-mock-jump="' +
+            idx +
+            '">' +
+            (idx + 1) +
+            "</button>"
+          );
+        })
+        .join("");
+
+      return (
+        '<div class="card mock-topbar">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+        "<div>" +
+        '<strong style="font-size:1.08rem">📝 ' +
+        LearnJP.escapeHtml(exam.title) +
+        "</strong>" +
+        '<span style="margin-left:10px;font-size:0.85rem;color:var(--text-muted)">已作答 ' +
+        answeredCount +
+        " / " +
+        total +
+        " 題</span>" +
+        "</div>" +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span class="mock-timer ' +
+        (m.remainingSeconds <= 300 ? "is-urgent" : "") +
+        '" id="mock-timer-label">⏱️ ' +
+        formatMmSs(m.remainingSeconds) +
+        "</span>" +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="pause-exit-mock">⏸️ 暫停並離開（保留進度）</button>' +
+        '<button type="button" class="btn btn-sm btn-accent" data-action="request-submit-mock">✅ 交卷計分</button>' +
+        "</div>" +
+        "</div>" +
+        '<div class="subtabs" style="margin-top:10px;flex-wrap:wrap">' +
+        secTabsHtml +
+        "</div>" +
+        (m.confirmingSubmit
+          ? '<div class="mock-confirm-submit">' +
+            "<div><strong>⚠️ 尚有 " +
+            unansweredCount +
+            " 題未作答！</strong> 未作答題目交卷後將計為答錯並自動加入錯題本與 SRS。確定現在交卷嗎？</div>" +
+            '<div style="display:flex;gap:8px">' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="cancel-submit-mock">返回繼續作答</button>' +
+            '<button type="button" class="btn btn-sm btn-primary" data-action="confirm-submit-mock">確認交卷產出報告</button>' +
+            "</div>" +
+            "</div>"
+          : "") +
+        "</div>" +
+        '<div class="mock-exam-layout">' +
+        '<div class="card mock-question-card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
+        '<span class="badge badge-beginner">' +
+        curSec.icon +
+        " " +
+        LearnJP.escapeHtml(curSec.title) +
+        "</span>" +
+        '<span class="badge badge-neutral">第 ' +
+        (m.currentIndex + 1) +
+        " / " +
+        total +
+        " 題</span>" +
+        "</div>" +
+        stemExtraHtml +
+        '<p class="quiz-question-prompt">' +
+        LearnJP.escapeHtml(q.prompt) +
+        "</p>" +
+        '<div class="quiz-options">' +
+        optsHtml +
+        "</div>" +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-ghost" data-mock-nav="-1" ' +
+        (m.currentIndex === 0 ? "disabled" : "") +
+        ">◀ 上一題</button>" +
+        (m.currentIndex + 1 < total
+          ? '<button type="button" class="btn btn-primary" data-mock-nav="1">下一題 ▶</button>'
+          : '<button type="button" class="btn btn-accent" data-action="request-submit-mock">✅ 作答完畢，交卷看報告 →</button>') +
+        "</div>" +
+        "</div>" +
+        '<aside class="card mock-palette-card">' +
+        '<strong style="font-size:0.92rem">🧭 題號導覽（點擊跳題）</strong>' +
+        '<p style="font-size:0.78rem;color:var(--text-muted);margin:4px 0 10px">中途離開會自動暫存作答與剩餘時間，不會直接判 0 分。</p>' +
+        '<div class="mock-palette">' +
+        paletteHtml +
+        "</div>" +
+        "</aside>" +
+        "</div>"
+      );
+    }
+
+    // 3. Mock Exam Hub / Landing View
+    const secIntroHtml = exam.sections
+      .map(function (sec) {
+        const qCount = exam.questions.filter(function (q) { return q.section === sec.id; }).length;
+        return (
+          '<div class="quick-tile">' +
+          '<span class="badge badge-beginner">配分 ' +
+          sec.scaledMax +
+          " 分 · " +
+          qCount +
+          " 題</span>" +
+          "<strong>" +
+          sec.icon +
+          " " +
+          LearnJP.escapeHtml(sec.title) +
+          "</strong>" +
+          '<span style="font-size:0.84rem;color:var(--text-muted)">' +
+          LearnJP.escapeHtml(sec.description) +
+          "</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+
+    const historyHtml = history.length
+      ? '<div class="card" style="margin-top:18px">' +
+        '<h2 class="card-title" style="margin-bottom:12px">📜 歷次模擬考紀錄</h2>' +
+        '<div style="display:flex;flex-direction:column;gap:10px">' +
+        history
+          .map(function (h, idx) {
+            return (
+              '<div class="mistake-item" style="align-items:center">' +
+              "<div>" +
+              '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+              '<span class="badge ' +
+              (h.passed ? "badge-success" : "badge-warning") +
+              '">' +
+              (h.passed ? "🎉 合格達標" : "⚠️ 未達門檻") +
+              "</span>" +
+              "<strong>總分 " +
+              h.scaledTotal +
+              " / 180 分（答對 " +
+              h.totalCorrect +
+              "/" +
+              h.totalQuestions +
+              " 題）</strong>" +
+              '<span style="font-size:0.82rem;color:var(--text-muted)">' +
+              LearnJP.escapeHtml(h.completedAt) +
+              " · 耗時 " +
+              formatMmSs(h.elapsedSeconds) +
+              "</span>" +
+              "</div>" +
+              '<div style="font-size:0.82rem;color:var(--text-muted);margin-top:4px">' +
+              "文字・語彙 " +
+              (h.sections.vocab ? h.sections.vocab.scaled : 0) +
+              "/40 · 文法 " +
+              (h.sections.grammar ? h.sections.grammar.scaled : 0) +
+              "/40 · 讀解 " +
+              (h.sections.reading ? h.sections.reading.scaled : 0) +
+              "/40 · 聽力 " +
+              (h.sections.listening ? h.sections.listening.scaled : 0) +
+              "/60" +
+              "</div>" +
+              "</div>" +
+              '<button type="button" class="btn btn-sm btn-ghost" data-action="view-mock-report" data-report-idx="' +
+              idx +
+              '">📊 查看弱點報告</button>' +
+              "</div>"
+            );
+          })
+          .join("") +
+        "</div></div>"
+      : "";
+
+    return (
+      '<div class="section-header">' +
+      "<div>" +
+      '<h1 class="section-title">📝 JLPT 分級計時模擬考與弱點分析</h1>' +
+      '<p class="section-desc">' +
+      LearnJP.escapeHtml(exam.disclaimer) +
+      "</p>" +
+      "</div>" +
+      "</div>" +
+      (draft && draft.examId === exam.id
+        ? '<div class="card mock-draft-alert" style="margin-bottom:16px">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+          "<div>" +
+          '<span class="badge badge-warning">⏳ 發現未完成的模擬考草稿</span>' +
+          '<h3 style="margin:6px 0 4px">你上次作答到第 ' +
+          ((draft.currentIndex || 0) + 1) +
+          " 題（已作答 " +
+          Object.keys(draft.answers || {}).length +
+          " / " +
+          exam.questions.length +
+          " 題 · 剩餘 " +
+          formatMmSs(draft.remainingSeconds) +
+          "）</h3>" +
+          '<p style="margin:0;font-size:0.86rem;color:var(--text-muted)">中途離開不會直接判 0 分！你可以接續剩餘時間繼續作答，或放棄草稿重新開始。</p>' +
+          "</div>" +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-primary" data-action="resume-mock-exam">▶️ 繼續未完成模考</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="start-fresh-mock-exam">🔄 重新開始新模考</button>' +
+          "</div>" +
+          "</div>" +
+          "</div>"
+        : "") +
+      '<div class="card">' +
+      '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:14px">' +
+      "<div>" +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">' +
+      '<span class="badge badge-beginner">JLPT N5 完整規格</span>' +
+      '<span class="badge badge-neutral">⏱️ 限時 ' +
+      exam.durationMinutes +
+      " 分鐘</span>" +
+      '<span class="badge badge-neutral">🎧 聽力限播 ' +
+      exam.maxListeningPlays +
+      " 次（TTS 合成語音）</span>" +
+      '<span class="badge badge-success">⭐ 完成獎勵 +' +
+      exam.xpReward +
+      " XP</span>" +
+      "</div>" +
+      '<h2 style="margin:4px 0">' +
+      LearnJP.escapeHtml(exam.title) +
+      "</h2>" +
+      '<p style="margin:0;color:var(--text-muted);font-size:0.9rem">滿分 180 分（合格總門檻 80 分；言語知識・讀解低標 38/120 分、聽解低標 19/60 分）。交卷後錯題自動收錄至錯題本與 SRS，並提供對應課程單元／初學講義／單字閃卡一鍵補強！</p>' +
+      "</div>" +
+      '<button type="button" class="btn btn-primary" data-action="' +
+      (draft && draft.examId === exam.id ? "resume-mock-exam" : "start-fresh-mock-exam") +
+      '">' +
+      (draft && draft.examId === exam.id ? "▶️ 繼續作答 N5 模考 →" : "📝 開始 N5 計時模擬考 →") +
+      "</button>" +
+      "</div>" +
+      '<div class="quick-cards">' +
+      secIntroHtml +
+      "</div>" +
+      "</div>" +
+      '<div class="card" style="margin-top:16px;opacity:0.85">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+      '<div><strong>🚧 N4 / N3 計時模擬考（後續階段擴充）</strong><div style="font-size:0.85rem;color:var(--text-muted)">目前已優先完成 N5 完整計時模考與弱點診斷系統，N4 與 N3 模考題組將於後續階段推出。</div></div>' +
+      '<span class="badge badge-neutral">規劃中</span>' +
+      "</div>" +
+      "</div>" +
+      historyHtml
+    );
+  }
+
   function renderCurrentView() {
     const container = byId("view-container");
     if (!container) return;
@@ -2344,6 +3261,7 @@ LearnJP.App = (function () {
     if (ui.view === "dashboard") container.innerHTML = renderDashboard();
     else if (ui.view === "textbook") container.innerHTML = renderTextbook();
     else if (ui.view === "courses") container.innerHTML = renderCourses();
+    else if (ui.view === "mock") container.innerHTML = renderMockExam();
     else if (ui.view === "daily") container.innerHTML = renderDaily();
     else if (ui.view === "flashcards") {
       container.innerHTML = renderFlashcards();
@@ -3071,7 +3989,12 @@ LearnJP.App = (function () {
       const navBtn = e.target.closest("[data-view], [data-nav]");
       if (navBtn) {
         stopKanjiStrokeTimer();
-        ui.view = navBtn.getAttribute("data-view") || navBtn.getAttribute("data-nav");
+        const targetView = navBtn.getAttribute("data-view") || navBtn.getAttribute("data-nav");
+        if (ui.view === "mock" && targetView !== "mock" && ui.mock && ui.mock.phase === "running") {
+          pauseMockExamSilent();
+          showToast("⏳ 已自動暫存未完成的 N5 模擬考進度（不會判 0 分）！");
+        }
+        ui.view = targetView;
         renderCurrentView();
         return;
       }
@@ -3087,9 +4010,143 @@ LearnJP.App = (function () {
       if (actionEl) {
         const act = actionEl.getAttribute("data-action");
         if (act === "open-textbook-chapter") {
+          if (ui.view === "mock" && ui.mock && ui.mock.phase === "running") {
+            pauseMockExamSilent();
+          }
           const chId = actionEl.getAttribute("data-chapter");
           if (chId) ui.textbookChapterId = chId;
           ui.view = "textbook";
+          renderCurrentView();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (act === "start-fresh-mock-exam") {
+          LearnJP.Storage.clearMockDraft();
+          beginMockExam(false);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (act === "resume-mock-exam") {
+          beginMockExam(true);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (act === "pause-exit-mock") {
+          pauseMockExamSilent();
+          showToast("⏸️ 已保存未完成模考進度（未判分），可隨時回來繼續作答！");
+          renderCurrentView();
+          return;
+        }
+        if (act === "back-mock-hub") {
+          stopMockTimer();
+          ui.mock = { phase: "hub" };
+          renderCurrentView();
+          return;
+        }
+        if (act === "view-mock-report") {
+          const idx = Number(actionEl.getAttribute("data-report-idx") || 0);
+          const hist = LearnJP.Storage.getState().mockHistory || [];
+          if (hist[idx]) {
+            ui.mock = {
+              phase: "report",
+              examId: hist[idx].examId,
+              report: hist[idx]
+            };
+            ui.view = "mock";
+            renderCurrentView();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+          return;
+        }
+        if (act === "play-mock-audio" && ui.mock && ui.mock.phase === "running") {
+          const qid = actionEl.getAttribute("data-qid");
+          const exam = getActiveMockExamDef(ui.mock.examId);
+          if (!exam) return;
+          const q = exam.questions.find(function (item) { return item.id === qid; });
+          if (!q || !q.audioTrackId) return;
+          const maxPlays = exam.maxListeningPlays || 2;
+          const used = ui.mock.playsUsed[qid] || 0;
+          if (used >= maxPlays) {
+            showToast("🔒 本題已達聽力播放次數上限（" + maxPlays + " 次）");
+            return;
+          }
+          const track = LearnJP.MockExamData && LearnJP.MockExamData.audioTracks[q.audioTrackId];
+          if (track) {
+            ui.mock.playsUsed[qid] = used + 1;
+            persistMockDraftNow();
+            LearnJP.Audio.playTrack(track);
+            updateHeader();
+            renderCurrentView();
+          }
+          return;
+        }
+        if (act === "replay-report-track") {
+          const tid = actionEl.getAttribute("data-track-id");
+          const track = LearnJP.MockExamData && LearnJP.MockExamData.audioTracks && LearnJP.MockExamData.audioTracks[tid];
+          if (track) {
+            LearnJP.Audio.playTrack(track);
+            updateHeader();
+          }
+          return;
+        }
+        if (act === "request-submit-mock" && ui.mock && ui.mock.phase === "running") {
+          const exam = getActiveMockExamDef(ui.mock.examId);
+          if (!exam) return;
+          const answeredCount = Object.keys(ui.mock.answers).length;
+          if (answeredCount < exam.questions.length) {
+            ui.mock.confirmingSubmit = true;
+            renderCurrentView();
+          } else {
+            submitMockExam(false);
+          }
+          return;
+        }
+        if (act === "cancel-submit-mock" && ui.mock && ui.mock.phase === "running") {
+          ui.mock.confirmingSubmit = false;
+          renderCurrentView();
+          return;
+        }
+        if (act === "confirm-submit-mock" && ui.mock && ui.mock.phase === "running") {
+          submitMockExam(false);
+          return;
+        }
+        if (act === "mock-jump-unit") {
+          const uId = actionEl.getAttribute("data-unit");
+          const unit = LearnJP.CourseData.units.find(function (u) { return u.id === uId; });
+          if (unit) {
+            LearnJP.Storage.setLevel(unit.level);
+            ui.view = "courses";
+            renderCurrentView();
+            openLessonPreview(unit.id);
+          }
+          return;
+        }
+        if (act === "mock-jump-flashcard") {
+          const fcId = actionEl.getAttribute("data-fc-id");
+          const fc = LearnJP.CourseData.flashcards.find(function (f) { return f.id === fcId; });
+          if (fc) {
+            LearnJP.Storage.setLevel(fc.level);
+            ui.view = "flashcards";
+            ui.flashcardSubtab = "cards";
+            ui.flashcardFilter = "all";
+            const deck = getFilteredFlashcards();
+            const foundIdx = deck.findIndex(function (item) { return item.id === fcId; });
+            ui.flashcardIndex = foundIdx !== -1 ? foundIdx : 0;
+            ui.flashcardFlipped = false;
+            renderCurrentView();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+          return;
+        }
+        if (act === "mock-jump-kanji") {
+          const kjId = actionEl.getAttribute("data-kanji-id");
+          ui.view = "kanji";
+          ui.kanjiJlpt = "N5";
+          ui.kanjiRadical = "all";
+          ui.kanjiStrokeRange = "all";
+          ui.kanjiSrsFilter = "all";
+          if (kjId) ui.selectedKanjiId = kjId;
+          ui.kanjiActiveStroke = 0;
           renderCurrentView();
           window.scrollTo({ top: 0, behavior: "smooth" });
           return;
@@ -3975,6 +5032,46 @@ LearnJP.App = (function () {
         renderCurrentView();
         return;
       }
+
+      // Mock Exam option selection & question navigation
+      const mockOpt = e.target.closest("[data-mock-opt]");
+      if (mockOpt && ui.mock && ui.mock.phase === "running") {
+        const exam = getActiveMockExamDef(ui.mock.examId);
+        if (exam) {
+          const q = exam.questions[ui.mock.currentIndex];
+          if (q) {
+            ui.mock.answers[q.id] = Number(mockOpt.getAttribute("data-mock-opt"));
+            ui.mock.confirmingSubmit = false;
+            persistMockDraftNow();
+            renderCurrentView();
+          }
+        }
+        return;
+      }
+      const mockNav = e.target.closest("[data-mock-nav]");
+      if (mockNav && ui.mock && ui.mock.phase === "running") {
+        const exam = getActiveMockExamDef(ui.mock.examId);
+        if (exam) {
+          const delta = Number(mockNav.getAttribute("data-mock-nav"));
+          ui.mock.currentIndex = Math.min(exam.questions.length - 1, Math.max(0, ui.mock.currentIndex + delta));
+          persistMockDraftNow();
+          renderCurrentView();
+        }
+        return;
+      }
+      const mockJump = e.target.closest("[data-mock-jump]");
+      if (mockJump && ui.mock && ui.mock.phase === "running") {
+        const exam = getActiveMockExamDef(ui.mock.examId);
+        if (exam) {
+          const idx = Number(mockJump.getAttribute("data-mock-jump"));
+          if (Number.isInteger(idx) && idx >= 0 && idx < exam.questions.length) {
+            ui.mock.currentIndex = idx;
+            persistMockDraftNow();
+            renderCurrentView();
+          }
+        }
+        return;
+      }
     });
 
     document.addEventListener("input", function (e) {
@@ -4513,6 +5610,116 @@ LearnJP.runSelfTest = function () {
     assert(kq1Srs && kq1Srs.rating === "good" && kq1Srs.intervalDays === 3, "Correct kanji answer did not advance SRS interval");
 
     kjModal.querySelector('[data-action="close-quiz"]').click();
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
+    // 13. P0-3 Timed N5 Mock Exam, Separated Audio Tracks, Play Limit, Mid-Exit Draft, Auto Mistake/SRS & Report
+    LearnJP.Storage.resetAll();
+    assert(LearnJP.MockExamData && Array.isArray(LearnJP.MockExamData.exams) && LearnJP.MockExamData.exams.length >= 1, "Missing MockExamData");
+    const n5Exam = LearnJP.MockExamData.exams[0];
+    const audioTracks = LearnJP.MockExamData.audioTracks || {};
+    assert(n5Exam.id === "mock-n5-v1" && n5Exam.questions.length === 32, "Expected 32 questions in N5 mock exam");
+    const allUnitIds = new Set(LearnJP.CourseData.units.map(function (u) { return u.id; }));
+    const allChapterIds = new Set(LearnJP.TextbookData.chapters.map(function (c) { return c.id; }));
+    const allFcIds = new Set(LearnJP.CourseData.flashcards.map(function (f) { return f.id; }));
+    const allKjIds = new Set(LearnJP.KanjiData.kanji.map(function (k) { return k.id; }));
+    const seenMockQIds = new Set();
+    const secCounts = { vocab: 0, grammar: 0, reading: 0, listening: 0 };
+
+    n5Exam.questions.forEach(function (mq, mqi) {
+      assert(mq.id && !seenMockQIds.has(mq.id), "Duplicate mock question id at " + mqi);
+      seenMockQIds.add(mq.id);
+      assert(Object.prototype.hasOwnProperty.call(secCounts, mq.section), "Unknown mock section: " + mq.section);
+      secCounts[mq.section] += 1;
+      assert(Array.isArray(mq.options) && mq.options.length === 4, mq.id + " must have 4 options");
+      assert(new Set(mq.options).size === 4, mq.id + " has duplicate options");
+      assert(Number.isInteger(mq.answer) && mq.answer >= 0 && mq.answer < 4, mq.id + " invalid answer");
+      assert(mq.links && allUnitIds.has(mq.links.unitId), mq.id + " invalid unitId link");
+      assert(mq.links && allChapterIds.has(mq.links.chapterId), mq.id + " invalid chapterId link");
+      assert(mq.links && allFcIds.has(mq.links.flashcardId), mq.id + " invalid flashcardId link");
+      if (mq.links.kanjiId) {
+        assert(allKjIds.has(mq.links.kanjiId), mq.id + " invalid kanjiId link: " + mq.links.kanjiId);
+      }
+      if (mq.section === "listening") {
+        assert(mq.audioTrackId && audioTracks[mq.audioTrackId], mq.id + " missing separated audioTrack");
+        assert(!mq.audioText, mq.id + " must keep audio separated in audioTracks");
+        assert(audioTracks[mq.audioTrackId].ttsText && audioTracks[mq.audioTrackId].isSyntheticTts === true, mq.id + " invalid audioTrack metadata");
+      }
+    });
+    assert(
+      secCounts.vocab === 8 && secCounts.grammar === 8 && secCounts.reading === 8 && secCounts.listening === 8,
+      "Each of the 4 mock sections must have 8 questions"
+    );
+
+    // Navigate to mock exam & start
+    document.querySelector('#main-nav .nav-item[data-view="mock"]').click();
+    const startMockBtn = document.querySelector('[data-action="start-fresh-mock-exam"]');
+    assert(startMockBtn, "Missing start-fresh-mock-exam button");
+    startMockBtn.click();
+    assert(document.getElementById("mock-timer-label") !== null, "Mock countdown timer did not render");
+
+    // Answer Q1, then jump to listening Q25 and verify synthetic TTS notice & 2-play limit
+    document.querySelector('[data-mock-opt="0"]').click();
+    document.querySelector('[data-mock-jump="24"]').click();
+    const listenNotice = document.querySelector(".mock-tts-notice");
+    assert(listenNotice && listenNotice.textContent.indexOf("合成語音") !== -1 && listenNotice.textContent.indexOf("非真人錄音") !== -1, "Missing TTS synthetic voice disclaimer");
+    let playMockBtn = document.querySelector('[data-action="play-mock-audio"]');
+    assert(playMockBtn && !playMockBtn.disabled, "Mock audio button should start enabled");
+    playMockBtn.click();
+    playMockBtn = document.querySelector('[data-action="play-mock-audio"]');
+    assert(playMockBtn && !playMockBtn.disabled, "Mock audio button should allow 2nd play");
+    playMockBtn.click();
+    playMockBtn = document.querySelector('[data-action="play-mock-audio"]');
+    assert(playMockBtn && playMockBtn.disabled, "Mock audio button must be disabled after reaching 2 plays");
+
+    // Leave mid-exam to dashboard -> must NOT grade 0, must save draft and prompt incomplete
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+    assert((LearnJP.Storage.getState().mockHistory || []).length === 0, "Leaving mid-exam must not grade 0 or add history");
+    const savedDraft = LearnJP.Storage.getMockDraft();
+    assert(savedDraft && savedDraft.playsUsed["mn5-v1-q25"] === 2, "Mid-exam draft did not persist play count");
+    const draftAlert = document.querySelector(".mock-draft-alert");
+    assert(draftAlert && draftAlert.textContent.indexOf("未完成") !== -1, "Dashboard did not prompt incomplete mock exam");
+
+    // Resume mock exam, answer 30 right + 2 wrong (Q1 & Q25 wrong), submit, and verify full report + auto Mistake/SRS
+    document.querySelector('[data-action="resume-mock-exam"]').click();
+    n5Exam.questions.forEach(function (mq, idx) {
+      document.querySelector('[data-mock-jump="' + idx + '"]').click();
+      const pick = (idx === 0 || idx === 24) ? (mq.answer + 1) % 4 : mq.answer;
+      document.querySelector('[data-mock-opt="' + pick + '"]').click();
+    });
+    document.querySelector('[data-action="request-submit-mock"]').click();
+
+    assert(LearnJP.Storage.getMockDraft() === null, "Mock draft should clear after submission");
+    const mockHist = LearnJP.Storage.getState().mockHistory || [];
+    assert(mockHist.length === 1, "Expected 1 completed mock report in history");
+    assert(mockHist[0].totalCorrect === 30 && mockHist[0].passed === true, "Mock total score/pass calculation mismatch");
+    assert(
+      mockHist[0].sections.vocab.correct === 7 &&
+      mockHist[0].sections.grammar.correct === 8 &&
+      mockHist[0].sections.reading.correct === 8 &&
+      mockHist[0].sections.listening.correct === 7,
+      "Mock 4-section score breakdown mismatch"
+    );
+    assert(document.querySelectorAll(".mock-sec-report-card").length === 4, "Report must render all 4 section cards");
+    assert(document.querySelector(".mock-threshold-box") !== null, "Report missing threshold comparison box");
+    assert(document.querySelectorAll(".mock-wrong-item").length === 2, "Report must list the 2 wrong questions");
+
+    // Verify wrong questions auto-added to Mistake Notebook and P0-1 SRS
+    const afterMistakes = LearnJP.Storage.getState().mistakes;
+    assert(afterMistakes.some(function (m) { return m.question && m.question.id === "mn5-v1-q01"; }), "Wrong vocab mock question missing from Mistake Notebook");
+    const listenMistake = afterMistakes.find(function (m) { return m.question && m.question.id === "mn5-v1-q25"; });
+    assert(listenMistake && listenMistake.question.type === "listening" && listenMistake.question.audioText.length > 5, "Wrong listening mock question missing audioText in Mistake Notebook");
+    const linkedFcSrs = LearnJP.Storage.getCardSrs(n5Exam.questions[0].links.flashcardId);
+    const linkedKjSrs = LearnJP.Storage.getCardSrs(n5Exam.questions[0].links.kanjiId);
+    assert(linkedFcSrs && linkedFcSrs.rating === "again" && linkedFcSrs.intervalDays === 1, "Mock wrong question did not enroll linked flashcard into SRS");
+    assert(linkedKjSrs && linkedKjSrs.rating === "again" && linkedKjSrs.intervalDays === 1, "Mock wrong question did not enroll linked kanji into SRS");
+
+    // Verify remediation links on wrong item work
+    assert(document.querySelector('.mock-wrong-item [data-action="mock-jump-unit"]') !== null, "Missing unit remediation link");
+    assert(document.querySelector('.mock-wrong-item [data-action="open-textbook-chapter"]') !== null, "Missing chapter remediation link");
+    const jumpFcBtn = document.querySelector('.mock-wrong-item [data-action="mock-jump-flashcard"]');
+    assert(jumpFcBtn !== null, "Missing flashcard remediation link");
+    jumpFcBtn.click();
+    assert(LearnJP.App.getUiState().view === "flashcards", "Flashcard remediation link did not navigate to flashcards");
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
 
     document.getElementById("btn-toggle-furigana").click();
