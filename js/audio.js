@@ -137,9 +137,206 @@ LearnJP.Audio = (function () {
     }
   }
 
+  let activeRecognition = null;
+
+  function getSpeechRecognitionCtor() {
+    try {
+      if (typeof window === "undefined") return null;
+      return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function isSpeechRecognitionSupported() {
+    return Boolean(getSpeechRecognitionCtor());
+  }
+
+  function normalizeJapaneseText(raw) {
+    let s = LearnJP.stripRuby ? LearnJP.stripRuby(raw) : String(raw || "");
+    // Convert full-width ASCII to half-width, lowercase
+    s = s.replace(/[\uFF01-\uFF5E]/g, function (ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0xfee0);
+    });
+    s = s.toLowerCase();
+    // Convert katakana to hiragana for fairer speech / typing matching
+    s = s.replace(/[\u30A1-\u30F6]/g, function (ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0x60);
+    });
+    // Strip spaces and Japanese/ASCII punctuation
+    s = s.replace(/[\s\u3000。、．，,.!?！？「」『』（）()・･ー\-〜～_＿:：;；]/g, "");
+    return s;
+  }
+
+  function levenshtein(a, b) {
+    if (a === b) return 0;
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    const prev = new Array(b.length + 1);
+    const curr = new Array(b.length + 1);
+    for (let j = 0; j <= b.length; j++) prev[j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+      }
+      for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+    }
+    return prev[b.length];
+  }
+
+  function compareJapaneseSpeech(spokenText, expectedVariants) {
+    const spokenNorm = normalizeJapaneseText(spokenText);
+    const list = Array.isArray(expectedVariants) ? expectedVariants : [expectedVariants];
+    if (!spokenNorm) {
+      return {
+        verdict: "unlike",
+        label: "沒有辨識到有效語音",
+        summary: "請確認麥克風有收到聲音並再跟讀一次，或改用打字練習。",
+        bestRatio: 0
+      };
+    }
+
+    let bestRatio = 0;
+    list.forEach(function (variant) {
+      const expNorm = normalizeJapaneseText(variant);
+      if (!expNorm) return;
+      const maxLen = Math.max(spokenNorm.length, expNorm.length);
+      if (maxLen === 0) return;
+      const dist = levenshtein(spokenNorm, expNorm);
+      const ratio = Math.max(0, 1 - dist / maxLen);
+      if (ratio > bestRatio) bestRatio = ratio;
+    });
+
+    if (bestRatio >= 0.65) {
+      return {
+        verdict: "like",
+        label: "聽起來很像！",
+        summary: "語音辨識文字與目標句相當接近（提醒：此為瀏覽器語音辨識的粗略比對，非精確發音評分）。",
+        bestRatio: bestRatio
+      };
+    }
+    if (bestRatio >= 0.35) {
+      return {
+        verdict: "close",
+        label: "有一點像，再試一次",
+        summary: "辨識到部分詞彙，建議先聽一次示範發音再放慢語速跟讀（僅供粗略參考，非精確評分）。",
+        bestRatio: bestRatio
+      };
+    }
+    return {
+      verdict: "unlike",
+      label: "聽起來不太像",
+      summary: "辨識結果與目標句差距較大，建議點擊「🐢 慢速」聽清楚發音後重唸，或點下方改用打字練習。",
+      bestRatio: bestRatio
+    };
+  }
+
+  function checkTypingAnswer(userInput, acceptedAnswers) {
+    const normUser = normalizeJapaneseText(userInput);
+    if (!normUser) return false;
+    const list = Array.isArray(acceptedAnswers) ? acceptedAnswers : [acceptedAnswers];
+    return list.some(function (ans) {
+      const normAns = normalizeJapaneseText(ans);
+      return normAns.length > 0 && normUser === normAns;
+    });
+  }
+
+  function stopRecognition() {
+    if (activeRecognition) {
+      try {
+        activeRecognition.onresult = null;
+        activeRecognition.onerror = null;
+        activeRecognition.onend = null;
+        activeRecognition.stop();
+      } catch (e) {}
+      activeRecognition = null;
+    }
+  }
+
+  function startRecognition(opts) {
+    const options = opts || {};
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      return {
+        ok: false,
+        unsupported: true,
+        error: "此瀏覽器不支援 Web Speech 語音辨識（SpeechRecognition），建議改用 Chrome／Edge 或點擊「改用打字練習」。"
+      };
+    }
+    stopRecognition();
+    try {
+      const rec = new Ctor();
+      rec.lang = options.lang || "ja-JP";
+      rec.interimResults = false;
+      rec.maxAlternatives = 3;
+      rec.continuous = false;
+
+      let gotResult = false;
+      rec.onresult = function (event) {
+        gotResult = true;
+        const transcripts = [];
+        try {
+          const resList = event.results && event.results[0];
+          if (resList) {
+            for (let i = 0; i < resList.length; i++) {
+              if (resList[i] && resList[i].transcript) {
+                transcripts.push(String(resList[i].transcript).trim());
+              }
+            }
+          }
+        } catch (e) {}
+        activeRecognition = null;
+        if (typeof options.onResult === "function") {
+          options.onResult(transcripts[0] || "", transcripts);
+        }
+      };
+
+      rec.onerror = function (event) {
+        activeRecognition = null;
+        const code = event && event.error ? String(event.error) : "unknown";
+        const errMap = {
+          "not-allowed": "麥克風權限被拒絕，請在瀏覽器網址列允許麥克風存取，或改用打字練習。",
+          "service-not-allowed": "瀏覽器停用了語音辨識服務，建議改用打字練習。",
+          "no-speech": "沒有偵測到語音輸入，請靠近麥克風重新跟讀一次。",
+          "audio-capture": "找不到可用的麥克風裝置，請檢查收音設備或改用打字練習。",
+          network: "語音辨識需要網路連線，請確認連線狀態或改用打字練習。"
+        };
+        if (typeof options.onError === "function") {
+          options.onError(errMap[code] || ("語音辨識發生錯誤（" + code + "），請重試或改用打字練習。"), code);
+        }
+      };
+
+      rec.onend = function () {
+        activeRecognition = null;
+        if (typeof options.onEnd === "function") {
+          options.onEnd(gotResult);
+        }
+      };
+
+      activeRecognition = rec;
+      rec.start();
+      return { ok: true, unsupported: false };
+    } catch (e) {
+      activeRecognition = null;
+      return {
+        ok: false,
+        unsupported: false,
+        error: "無法啟動語音辨識：" + (e && e.message ? e.message : "請檢查瀏覽器權限或改用打字練習。")
+      };
+    }
+  }
+
   return {
     speak: speak,
     playTrack: playTrack,
-    playSfx: playSfx
+    playSfx: playSfx,
+    isSpeechRecognitionSupported: isSpeechRecognitionSupported,
+    normalizeJapaneseText: normalizeJapaneseText,
+    compareJapaneseSpeech: compareJapaneseSpeech,
+    checkTypingAnswer: checkTypingAnswer,
+    startRecognition: startRecognition,
+    stopRecognition: stopRecognition
   };
 })();

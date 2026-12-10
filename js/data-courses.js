@@ -79,12 +79,14 @@ LearnJP.CourseData = {
         },
         {
           id: "b-u1-q2",
-          type: "choice",
-          prompt: "填入正確的主題助詞：「我是台灣人。」",
+          type: "typing",
+          prompt: "【填空打字】填入正確的主題助詞：「我是台灣人。」",
           jpSentence: "{私|わたし} ＿＿ {台湾人|たいわんじん}です。",
           audioText: "わたしはたいわんじんです。",
-          options: ["は", "を", "が", "に"],
-          answer: 0,
+          placeholder: "請輸入 1 個平假名助詞（如：は）",
+          hint: "提示：讀作 wa，寫作平假名「は」的主題助詞",
+          acceptedAnswers: ["は", "ha"],
+          displayAnswer: "は",
           explanation: "「は」作為主題助詞使用時讀作「wa」，用來指出句子談論的主角（私）。"
         },
         {
@@ -201,12 +203,14 @@ LearnJP.CourseData = {
         },
         {
           id: "b-u2-q4",
-          type: "choice",
-          prompt: "店員手中拿著一件外套，你想指對方手上的那件說「請讓我看一下那個」，要用哪個詞？",
+          type: "typing",
+          prompt: "【填空打字】店員手中拿著一件外套，你想指對方手上的那件說「請讓我看一下那個」，請打出指示代名詞：",
           jpSentence: "すみません、＿＿を{見|み}せてください。",
           audioText: "すみません、それをみせてください。",
-          options: ["それ", "これ", "あれ", "どれ"],
-          answer: 0,
+          placeholder: "請輸入 2 個平假名（これ／それ／あれ）",
+          hint: "提示：離聽話者（店員）較近的物品用 そ 系代名詞",
+          acceptedAnswers: ["それ", "sore"],
+          displayAnswer: "それ",
           explanation: "離聽話者（店員）較近、離說話者較遠的物品，指示代名詞要用「それ」。"
         },
         {
@@ -260,12 +264,14 @@ LearnJP.CourseData = {
       questions: [
         {
           id: "b-u3-q1",
-          type: "choice",
-          prompt: "填入正確的助詞：「我搭巴士去學校。」",
+          type: "typing",
+          prompt: "【填空打字】填入正確的交通工具助詞：「我搭巴士去學校。」",
           jpSentence: "{私|わたし}はバス＿＿{学校|がっこう}へ{行|い}きます。",
           audioText: "わたしはバスでがっこうへいきます。",
-          options: ["で", "に", "を", "へ"],
-          answer: 0,
+          placeholder: "請輸入 1 個平假名助詞（如：で）",
+          hint: "提示：表示交通工具與手段的助詞",
+          acceptedAnswers: ["で", "de"],
+          displayAnswer: "で",
           explanation: "表示搭乘的交通工具時，使用助詞「で」（手段、方法）。"
         },
         {
@@ -360,17 +366,14 @@ LearnJP.CourseData = {
       questions: [
         {
           id: "i-u1-q1",
-          type: "choice",
-          prompt: "動詞「{待|ま}つ（等待）」的「て形」加上「請稍等一下」怎麼說？",
+          type: "typing",
+          prompt: "【動詞變化打字】將「待つ（等待）」改為「て形＋ください」：「不好意思，請稍等一下。」",
           jpSentence: "すみません、ちょっと＿＿＿。",
           audioText: "すみません、ちょっとまってください。",
-          options: [
-            "{待|ま}ってください",
-            "{待|ま}ちてください",
-            "{待|ま}んでください",
-            "{待|ま}いてください"
-          ],
-          answer: 0,
+          placeholder: "請輸入日文（平假名或漢字皆可，如：まってください）",
+          hint: "提示：五段動詞字尾「つ」變促音便「って」＋ください",
+          acceptedAnswers: ["待ってください", "まってください", "mattekudasai"],
+          displayAnswer: "{待|ま}ってください（まってください）",
           explanation: "五段動詞字尾「つ」在變成て形時發生促音便「って」，故為「待ってください」。"
         },
         {
@@ -656,17 +659,14 @@ LearnJP.CourseData = {
       questions: [
         {
           id: "a-u1-q1",
-          type: "choice",
-          prompt: "向客戶說「我們已經仔細拜讀過貴公司寄來的企劃書了」，最適合填入：",
+          type: "typing",
+          prompt: "【敬語產出打字】向客戶說「已經拜讀貴公司寄來的企劃書了」（看之謙讓語＋いたしました）：",
           jpSentence: "お{送|おく}りいただいた{企画書|きかくしょ}を＿＿＿。",
           audioText: "おおくりいただいたきかくしょをはいけんいたしました。",
-          options: [
-            "{拝見|はいけん}いたしました",
-            "ご{覧|らん}になりました",
-            "{拝見|はいけん}になりました",
-            "お{見|み}せいたしました"
-          ],
-          answer: 0,
+          placeholder: "請輸入日文謙讓語（如：はいけんいたしました）",
+          hint: "提示：「看」的謙讓語「拝見（はいけん）」＋「いたしました」",
+          acceptedAnswers: ["拝見いたしました", "はいけんいたしました", "haikenitashimashita"],
+          displayAnswer: "{拝見|はいけん}いたしました（はいけんいたしました）",
           explanation: "「看」客戶提供的資料，是自己的動作，必須使用謙讓語「拝見する」搭配丁重語「いたします」。"
         },
         {

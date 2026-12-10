@@ -7,6 +7,9 @@ LearnJP.App = (function () {
     flashcardFilter: "due",
     flashcardIndex: 0,
     flashcardFlipped: false,
+    shadowIndex: 0,
+    shadowListening: false,
+    shadowResult: null,
     kanaCategory: "seion",
     kanaScript: "both", // "hira" | "kata" | "both"
     selectedKana: null,
@@ -317,6 +320,151 @@ LearnJP.App = (function () {
       clearInterval(ui.mockTimer);
       ui.mockTimer = null;
     }
+  }
+
+  function stopShadowingRecognition() {
+    if (LearnJP.Audio && typeof LearnJP.Audio.stopRecognition === "function") {
+      LearnJP.Audio.stopRecognition();
+    }
+    ui.shadowListening = false;
+  }
+
+  function getShadowingDeck(levelOverride) {
+    const state = LearnJP.Storage.getState();
+    const lvl = levelOverride || state.level;
+    const todayStr = LearnJP.Storage.getTodayStr(0);
+    const bundle = LearnJP.ChallengeData && LearnJP.ChallengeData.getDailyBundle(todayStr, lvl);
+    const deck = [];
+
+    if (bundle && bundle.expression) {
+      const expr = bundle.expression;
+      deck.push({
+        id: "shadow-daily-expr",
+        tag: "🌸 今日一句",
+        jp: expr.jp,
+        reading: expr.reading || LearnJP.stripRuby(expr.jp),
+        zh: expr.meaning,
+        note: expr.note || "",
+        typingAccepted: [LearnJP.stripRuby(expr.jp), expr.reading || ""],
+        typingPrompt: "【打字替代練習】請打出「" + expr.meaning + "」的日文慣用語（假名或漢字皆可）："
+      });
+      if (expr.exampleJp) {
+        deck.push({
+          id: "shadow-daily-ex",
+          tag: "🌸 今日例句",
+          jp: expr.exampleJp,
+          reading: LearnJP.stripRuby(expr.exampleJp),
+          zh: expr.exampleZh || "",
+          note: "結合今日一句「" + LearnJP.stripRuby(expr.jp) + "」的實用會話例句。",
+          typingAccepted: [LearnJP.stripRuby(expr.exampleJp)],
+          typingPrompt: "【打字替代練習】請打出這句話的日文：「" + (expr.exampleZh || "") + "」"
+        });
+      }
+    }
+
+    const levelCards = LearnJP.CourseData.flashcards.filter(function (c) {
+      return c.level === lvl;
+    });
+    levelCards.slice(0, 12).forEach(function (c) {
+      const plainWord = LearnJP.stripRuby(c.word);
+      const plainEx = LearnJP.stripRuby(c.exampleJp);
+      deck.push({
+        id: "shadow-fc-" + c.id,
+        cardId: c.id,
+        tag: "🗂️ " + c.pos + "例句",
+        jp: c.exampleJp,
+        reading: plainEx,
+        zh: c.exampleZh,
+        note: "核心單字：" + plainWord + "（" + c.reading + "）＝" + c.meaning,
+        wordJp: c.word,
+        wordPlain: plainWord,
+        wordReading: c.reading,
+        wordMeaning: c.meaning,
+        typingAccepted: [plainWord, c.reading],
+        typingPrompt: "【單字打字產出】請打出中文意思為「" + c.meaning + "」（詞性：" + c.pos + "）的日文單字："
+      });
+    });
+
+    return deck;
+  }
+
+  function buildTypingPracticeQuestions(levelOverride, focusShadowItem) {
+    const lvl = levelOverride || LearnJP.Storage.getState().level;
+    const qs = [];
+
+    if (focusShadowItem) {
+      if (focusShadowItem.wordPlain && focusShadowItem.wordReading) {
+        qs.push({
+          id: "typing-focus-" + focusShadowItem.id,
+          type: "typing",
+          prompt: "【打字替代練習】請打出「" + focusShadowItem.wordMeaning + "」的日文單字（假名或漢字皆可）：",
+          jpSentence: focusShadowItem.zh + "（例句中對應的核心單字）",
+          audioText: focusShadowItem.wordReading,
+          placeholder: "請輸入日文單字（例如：" + focusShadowItem.wordReading.slice(0, 2) + "⋯）",
+          hint: "提示：平假名共 " + focusShadowItem.wordReading.length + " 字，開頭為「" + focusShadowItem.wordReading.slice(0, 1) + "」",
+          acceptedAnswers: [focusShadowItem.wordPlain, focusShadowItem.wordReading],
+          displayAnswer: focusShadowItem.wordJp + "（" + focusShadowItem.wordReading + "）",
+          explanation: "「" + focusShadowItem.wordPlain + "」讀作「" + focusShadowItem.wordReading + "」，意為「" + focusShadowItem.wordMeaning + "」。例句：" + LearnJP.stripRuby(focusShadowItem.jp)
+        });
+      } else {
+        const plainTarget = LearnJP.stripRuby(focusShadowItem.jp);
+        const variants = [plainTarget];
+        if (focusShadowItem.reading && focusShadowItem.reading !== plainTarget) {
+          variants.push(focusShadowItem.reading);
+        }
+        qs.push({
+          id: "typing-focus-" + focusShadowItem.id,
+          type: "typing",
+          prompt: focusShadowItem.typingPrompt || ("【打字替代練習】請打出「" + focusShadowItem.zh + "」的日文："),
+          jpSentence: "目標中文：" + focusShadowItem.zh,
+          audioText: focusShadowItem.reading || plainTarget,
+          placeholder: "請輸入完整日文（假名或漢字皆可）",
+          hint: "提示：開頭為「" + (focusShadowItem.reading || plainTarget).slice(0, 2) + "⋯」",
+          acceptedAnswers: variants,
+          displayAnswer: focusShadowItem.jp + (focusShadowItem.reading && focusShadowItem.reading !== plainTarget ? "（" + focusShadowItem.reading + "）" : ""),
+          explanation: "標準表達為「" + plainTarget + "」（" + focusShadowItem.zh + "）。" + (focusShadowItem.note || "")
+        });
+      }
+    }
+
+    // Pull built-in grammar/conjugation typing questions from current level (and beginner fallback)
+    const builtInTyping = [];
+    LearnJP.CourseData.units.forEach(function (u) {
+      if (u.level === lvl || (lvl !== "beginner" && u.level === "beginner")) {
+        u.questions.forEach(function (q) {
+          if (q.type === "typing") builtInTyping.push(q);
+        });
+      }
+    });
+    builtInTyping.slice(0, 3).forEach(function (q) {
+      qs.push(JSON.parse(JSON.stringify(q)));
+    });
+
+    // Fill up to 6 questions with flashcard Chinese -> Japanese typing output drills
+    const cards = LearnJP.CourseData.flashcards
+      .filter(function (c) { return c.level === lvl; })
+      .slice()
+      .sort(function () { return Math.random() - 0.5; });
+    for (let i = 0; i < cards.length && qs.length < 6; i++) {
+      const c = cards[i];
+      const plain = LearnJP.stripRuby(c.word);
+      const qid = "typing-fc-" + c.id;
+      if (qs.some(function (existing) { return existing.id === qid; })) continue;
+      qs.push({
+        id: qid,
+        type: "typing",
+        prompt: "【單字打字產出】請輸入「" + c.meaning + "」（" + c.pos + "）的日文寫法（平假名或漢字皆可）：",
+        jpSentence: "例句提示：" + c.exampleZh,
+        audioText: c.reading,
+        placeholder: "輸入平假名（如：" + c.reading.slice(0, 1) + "⋯）或日文漢字",
+        hint: "提示：平假名共 " + c.reading.length + " 字，開頭為「" + c.reading.slice(0, 1) + "」",
+        acceptedAnswers: [plain, c.reading],
+        displayAnswer: c.word + "（" + c.reading + "）",
+        explanation: "「" + plain + "（" + c.reading + "）」是「" + c.meaning + "」（" + c.pos + "）。例句：" + LearnJP.stripRuby(c.exampleJp) + "（" + c.exampleZh + "）"
+      });
+    }
+
+    return qs.slice(0, 6);
   }
 
   function persistMockDraftNow() {
@@ -900,6 +1048,8 @@ LearnJP.App = (function () {
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="textbook">📘 初學系統講義 (8章)</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="kanji">漢 N5 漢字專區 (100字)</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="mock">📝 N5 計時模擬考</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="open-shadowing">🎤 口說跟讀練習</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="start-typing-practice">⌨️ 打字產出練習</button>' +
       '<button type="button" class="btn btn-sm btn-ghost" data-nav="courses">🗺️ 查看「' +
       LearnJP.escapeHtml(levelMeta.shortName) +
       '」全部單元</button>' +
@@ -966,7 +1116,10 @@ LearnJP.App = (function () {
       '<section class="card col-12">' +
       '<div class="card-title-row">' +
       '<h2 class="card-title">🌸 今日一句（毎日の一言）</h2>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       audioButtonHtml(expr.jp, "朗讀慣用語") +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="open-shadowing-daily">🎤 跟讀今日一句</button>' +
+      "</div>" +
       "</div>" +
       '<div class="expr-jp">' +
       LearnJP.formatRuby(expr.jp) +
@@ -1458,12 +1611,84 @@ LearnJP.App = (function () {
       (ui.flashcardSubtab === "cards" ? "active" : "") +
       '" data-fc-subtab="cards">🗂️ 分級單字閃卡</button>' +
       '<button type="button" class="subtab-btn ' +
+      (ui.flashcardSubtab === "shadowing" ? "active" : "") +
+      '" data-fc-subtab="shadowing">🎤 口說跟讀</button>' +
+      '<button type="button" class="subtab-btn ' +
       (ui.flashcardSubtab === "mistakes" ? "active" : "") +
       '" data-fc-subtab="mistakes">📓 錯題複習本 (' +
       mistakes.length +
       ")</button>" +
       "</div>" +
       "</div>";
+
+    if (ui.flashcardSubtab === "shadowing") {
+      const deck = getShadowingDeck(state.level);
+      if (ui.shadowIndex >= deck.length) ui.shadowIndex = 0;
+      const item = deck[ui.shadowIndex];
+      const recSupported = Boolean(LearnJP.Audio && LearnJP.Audio.isSpeechRecognitionSupported());
+      const res = ui.shadowResult;
+
+      let recFeedbackHtml = "";
+      if (res) {
+        if (res.error) {
+          recFeedbackHtml =
+            '<div class="shadow-feedback unlike">' +
+            '<strong>⚠️ ' + LearnJP.escapeHtml(res.error) + "</strong>" +
+            '<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary" data-action="shadow-fallback-typing">⌨️ 改用打字練習</button></div>' +
+            "</div>";
+        } else {
+          const icon = res.verdict === "like" ? "✅" : res.verdict === "close" ? "🟡" : "❌";
+          recFeedbackHtml =
+            '<div class="shadow-feedback ' + LearnJP.escapeHtml(res.verdict) + '">' +
+            '<div style="font-weight:800;font-size:1rem">' + icon + " " + LearnJP.escapeHtml(res.label) + "</div>" +
+            '<div style="margin-top:6px;font-size:0.92rem">🗣️ 辨識到的內容：「<strong>' + LearnJP.escapeHtml(res.transcript || "（空白）") + "</strong>」</div>" +
+            '<div style="margin-top:4px;font-size:0.82rem;color:var(--text-muted)">' + LearnJP.escapeHtml(res.summary) + "</div>" +
+            "</div>";
+        }
+      }
+
+      return (
+        headerHtml +
+        '<div class="flashcard-stage">' +
+        '<div class="card shadow-card">' +
+        '<div class="card-title-row" style="margin-bottom:10px">' +
+        '<span class="badge badge-beginner">' + LearnJP.escapeHtml(item.tag) + "</span>" +
+        '<span class="badge badge-neutral">第 ' + (ui.shadowIndex + 1) + " / " + deck.length + " 句</span>" +
+        "</div>" +
+        '<div class="shadow-target-box">' +
+        '<div class="shadow-jp">' + LearnJP.formatRuby(item.jp) + "</div>" +
+        (item.reading && item.reading !== LearnJP.stripRuby(item.jp)
+          ? '<div style="font-size:0.9rem;color:var(--text-muted);margin-top:4px">' + LearnJP.escapeHtml(item.reading) + "</div>"
+          : "") +
+        '<div class="shadow-zh">' + LearnJP.escapeHtml(item.zh) + "</div>" +
+        (item.note ? '<div style="font-size:0.82rem;color:var(--text-subtle);margin-top:6px">💡 ' + LearnJP.escapeHtml(item.note) + "</div>" : "") +
+        "</div>" +
+        '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:14px 0">' +
+        audioButtonHtml(item.jp, "1. 聽示範發音") +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="shadow-speak-slow" data-text="' + LearnJP.escapeHtml(item.jp) + '">🐢 慢速示範 (0.72x)</button>' +
+        "</div>" +
+        (recSupported
+          ? '<div class="shadow-mic-area">' +
+            '<button type="button" class="btn ' + (ui.shadowListening ? "btn-accent is-loading" : "btn-primary") + '" data-action="' + (ui.shadowListening ? "stop-shadow-rec" : "start-shadow-rec") + '">' +
+            (ui.shadowListening ? "⏹️ 聆聽中（請唸出上方日文，點擊停止）" : "🎤 2. 按下開始跟讀（ja-JP 語音辨識）") +
+            "</button>" +
+            '<div style="font-size:0.78rem;color:var(--text-subtle);margin-top:6px">使用瀏覽器 Web Speech API（ja-JP）比對文字，提供「聽起來像／不像」的簡易回饋，非精確發音評分。</div>' +
+            "</div>"
+          : '<div class="speech-unsupported-box">' +
+            '<div style="font-weight:800;margin-bottom:4px">⚠️ 目前瀏覽器不支援語音辨識（Web Speech API SpeechRecognition）</div>' +
+            '<p style="margin:0 0 12px;font-size:0.86rem;color:var(--text-muted)">部分瀏覽器（如 Firefox 或部分行動內建瀏覽器）未開放 <code>SpeechRecognition</code>，不會造成系統異常。建議改用 Chrome／Edge 進行口說跟讀，或立即使用下方的「改用打字練習」替代方案！</p>' +
+            '<button type="button" class="btn btn-primary" data-action="shadow-fallback-typing">⌨️ 改用打字練習（替代方案）</button>' +
+            "</div>") +
+        recFeedbackHtml +
+        '<div class="flashcard-nav-bar" style="margin-top:16px">' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-shadow-nav="-1">◀ 上一句</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-action="shadow-fallback-typing">⌨️ 改用打字練習這一句</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-shadow-nav="1">下一句 ▶</button>' +
+        "</div>" +
+        "</div>" +
+        "</div>"
+      );
+    }
 
     if (ui.flashcardSubtab === "mistakes") {
       if (!mistakes.length) {
@@ -1484,6 +1709,8 @@ LearnJP.App = (function () {
           const answerText =
             q.type === "builder"
               ? q.answerTiles.join(" ")
+              : q.type === "typing"
+              ? q.displayAnswer || (q.acceptedAnswers && q.acceptedAnswers[0]) || ""
               : q.options[q.answer];
           return (
             '<div class="mistake-item">' +
@@ -1743,7 +1970,11 @@ LearnJP.App = (function () {
       "</div>" +
       '<div class="flashcard-nav-bar">' +
       '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="-1">◀ 上一張</button>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
       '<button type="button" class="btn btn-sm btn-ghost" data-action="flip-card">🔄 翻面</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="shadow-current-card" data-card-id="' + LearnJP.escapeHtml(card.id) + '">🎤 跟讀例句</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" data-action="start-typing-practice">⌨️ 打字練習</button>' +
+      "</div>" +
       '<button type="button" class="btn btn-sm btn-ghost" data-fc-nav="1">下一張 ▶</button>' +
       "</div>" +
       (isLastCard
@@ -3463,6 +3694,8 @@ LearnJP.App = (function () {
       isCorrect: false,
       selectedOption: null,
       placedIndices: [],
+      typingValue: "",
+      showTypingHint: false,
       showListeningHint: false,
       finished: false,
       autoSpokenIndex: -1
@@ -3527,6 +3760,8 @@ LearnJP.App = (function () {
         '<div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">' +
         (qz.mode === "kanji"
           ? '<button type="button" class="btn btn-accent" data-action="start-kanji-quiz">🔄 再測一組漢字 (6題)</button>'
+          : qz.mode === "typing"
+          ? '<button type="button" class="btn btn-accent" data-action="start-typing-practice">⌨️ 再練一組打字產出 (6題)</button>'
           : qz.mode !== "kana"
           ? '<button type="button" class="btn btn-accent ' +
             (ui.quizAiLoading ? "is-loading" : "") +
@@ -3687,12 +3922,53 @@ LearnJP.App = (function () {
             ">確認送出答案</button>" +
             "</div>"
           : "");
+    } else if (q.type === "typing") {
+      const jpBox = q.jpSentence
+        ? '<div class="quiz-jp-box"><span>' +
+          LearnJP.formatRuby(q.jpSentence) +
+          "</span>" +
+          (q.audioText && qz.answered ? audioButtonHtml(q.audioText, "朗讀") : "") +
+          "</div>"
+        : "";
+      questionBodyHtml =
+        jpBox +
+        '<div class="typing-quiz-box">' +
+        '<label for="quiz-typing-input" style="font-size:0.86rem;font-weight:700;display:block;margin-bottom:6px">⌨️ 請輸入日文答案（支援平假名、漢字或羅馬拼音）：</label>' +
+        '<input type="text" id="quiz-typing-input" class="input typing-quiz-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
+        'placeholder="' + LearnJP.escapeHtml(q.placeholder || "請輸入日文答案⋯⋯") + '" ' +
+        'value="' + LearnJP.escapeHtml(qz.typingValue || "") + '" ' +
+        (qz.answered ? "disabled" : "") +
+        " />" +
+        (qz.showTypingHint && q.hint
+          ? '<div class="typing-hint-box">💡 ' + LearnJP.escapeHtml(q.hint) + "</div>"
+          : "") +
+        (!qz.answered
+          ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px">' +
+            (q.hint
+              ? '<button type="button" class="btn btn-sm btn-ghost" data-action="toggle-typing-hint">' +
+                (qz.showTypingHint ? "🙈 隱藏提示" : "💡 顯示提示") +
+                "</button>"
+              : "<span></span>") +
+            '<button type="button" class="btn btn-primary" data-action="submit-typing">確認送出答案</button>' +
+            "</div>"
+          : "") +
+        "</div>";
     }
 
     let feedbackHtml = "";
     if (qz.answered) {
       const correctStr =
-        q.type === "builder" ? q.answerTiles.join(" ") : q.options[q.answer];
+        q.type === "builder"
+          ? q.answerTiles.join(" ")
+          : q.type === "typing"
+          ? q.displayAnswer || (q.acceptedAnswers && q.acceptedAnswers[0]) || ""
+          : q.options[q.answer];
+      const userTypedNote =
+        q.type === "typing" && !qz.isCorrect
+          ? '<div style="font-size:0.86rem;margin-top:4px;color:var(--text-muted)">你的輸入：「' +
+            LearnJP.escapeHtml(qz.typingValue || "（空白）") +
+            "」</div>"
+          : "";
       feedbackHtml =
         '<div class="quiz-feedback ' +
         (qz.isCorrect ? "correct" : "wrong") +
@@ -3703,6 +3979,7 @@ LearnJP.App = (function () {
         "</span>" +
         (q.audioText ? audioButtonHtml(q.audioText, "聽完整句子") : "") +
         "</div>" +
+        userTypedNote +
         '<div class="feedback-explain"><strong>文法解析：</strong>' +
         LearnJP.escapeHtml(q.explanation) +
         "</div>" +
@@ -3989,6 +4266,7 @@ LearnJP.App = (function () {
       const navBtn = e.target.closest("[data-view], [data-nav]");
       if (navBtn) {
         stopKanjiStrokeTimer();
+        stopShadowingRecognition();
         const targetView = navBtn.getAttribute("data-view") || navBtn.getAttribute("data-nav");
         if (ui.view === "mock" && targetView !== "mock" && ui.mock && ui.mock.phase === "running") {
           pauseMockExamSilent();
@@ -4806,6 +5084,137 @@ LearnJP.App = (function () {
           renderQuizModal();
           return;
         }
+        if (act === "open-shadowing" || act === "open-shadowing-daily") {
+          stopShadowingRecognition();
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "shadowing";
+          ui.shadowIndex = 0;
+          ui.shadowResult = null;
+          renderCurrentView();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (act === "shadow-current-card") {
+          stopShadowingRecognition();
+          const cId = actionEl.getAttribute("data-card-id");
+          const deck = getShadowingDeck();
+          const foundIdx = deck.findIndex(function (d) { return d.cardId === cId; });
+          ui.view = "flashcards";
+          ui.flashcardSubtab = "shadowing";
+          ui.shadowIndex = foundIdx !== -1 ? foundIdx : 0;
+          ui.shadowResult = null;
+          renderCurrentView();
+          return;
+        }
+        if (act === "shadow-speak-slow") {
+          const txt = actionEl.getAttribute("data-text");
+          if (txt) LearnJP.Audio.speak(txt, true);
+          updateHeader();
+          return;
+        }
+        if (act === "start-shadow-rec") {
+          const deck = getShadowingDeck();
+          const item = deck[ui.shadowIndex];
+          if (!item) return;
+          ui.shadowResult = null;
+          const startRes = LearnJP.Audio.startRecognition({
+            lang: "ja-JP",
+            onResult: function (transcript, allTranscripts) {
+              ui.shadowListening = false;
+              const expected = [LearnJP.stripRuby(item.jp), item.reading || ""];
+              // Evaluate against all returned alternatives and pick the best match
+              let bestEval = LearnJP.Audio.compareJapaneseSpeech(transcript, expected);
+              (allTranscripts || []).forEach(function (alt) {
+                const ev = LearnJP.Audio.compareJapaneseSpeech(alt, expected);
+                if (ev.bestRatio > bestEval.bestRatio) {
+                  bestEval = ev;
+                  transcript = alt;
+                }
+              });
+              ui.shadowResult = {
+                transcript: transcript,
+                verdict: bestEval.verdict,
+                label: bestEval.label,
+                summary: bestEval.summary
+              };
+              if (bestEval.verdict === "like") {
+                LearnJP.Audio.playSfx("correct");
+                LearnJP.Storage.awardXp(10);
+                showToast("🎤 聽起來很像！獲得 +10 XP");
+              }
+              renderCurrentView();
+            },
+            onError: function (msg) {
+              ui.shadowListening = false;
+              ui.shadowResult = { error: msg };
+              renderCurrentView();
+            },
+            onEnd: function () {
+              if (ui.shadowListening) {
+                ui.shadowListening = false;
+                renderCurrentView();
+              }
+            }
+          });
+          if (!startRes.ok) {
+            ui.shadowListening = false;
+            ui.shadowResult = { error: startRes.error };
+          } else {
+            ui.shadowListening = true;
+          }
+          renderCurrentView();
+          return;
+        }
+        if (act === "stop-shadow-rec") {
+          stopShadowingRecognition();
+          renderCurrentView();
+          return;
+        }
+        if (act === "shadow-fallback-typing") {
+          stopShadowingRecognition();
+          const deck = getShadowingDeck();
+          const item = deck[ui.shadowIndex] || null;
+          const lvl = LearnJP.Storage.getState().level;
+          startQuiz({
+            title: "⌨️ 日語打字產出練習（語音替代模式）",
+            mode: "typing",
+            level: lvl,
+            xpReward: 40,
+            questions: buildTypingPracticeQuestions(lvl, item)
+          });
+          return;
+        }
+        if (act === "start-typing-practice") {
+          stopShadowingRecognition();
+          const lvl = LearnJP.Storage.getState().level;
+          startQuiz({
+            title: "⌨️ 單字與文法打字產出練習",
+            mode: "typing",
+            level: lvl,
+            xpReward: 40,
+            questions: buildTypingPracticeQuestions(lvl, null)
+          });
+          return;
+        }
+        if (act === "toggle-typing-hint" && ui.quiz && !ui.quiz.answered) {
+          ui.quiz.showTypingHint = !ui.quiz.showTypingHint;
+          renderQuizModal();
+          return;
+        }
+        if (act === "submit-typing" && ui.quiz && !ui.quiz.answered) {
+          const q = ui.quiz.questions[ui.quiz.index];
+          const inp = byId("quiz-typing-input");
+          const val = inp ? inp.value.trim() : String(ui.quiz.typingValue || "").trim();
+          ui.quiz.typingValue = val;
+          if (!val) {
+            showToast("⌨️ 請先輸入答案再送出！");
+            if (inp) inp.focus();
+            return;
+          }
+          const isRight = LearnJP.Audio.checkTypingAnswer(val, q.acceptedAnswers || []);
+          evaluateQuizAnswer(isRight);
+          return;
+        }
         if (act === "submit-builder" && ui.quiz && !ui.quiz.answered) {
           const q = ui.quiz.questions[ui.quiz.index];
           const built = ui.quiz.placedIndices.map(function (idx) { return q.tiles[idx]; });
@@ -4824,8 +5233,14 @@ LearnJP.App = (function () {
             ui.quiz.isCorrect = false;
             ui.quiz.selectedOption = null;
             ui.quiz.placedIndices = [];
+            ui.quiz.typingValue = "";
+            ui.quiz.showTypingHint = false;
             ui.quiz.showListeningHint = false;
             renderQuizModal();
+            const tInp = byId("quiz-typing-input");
+            if (tInp && window.location.search.indexOf("selftest=1") === -1) {
+              tInp.focus();
+            }
           }
           return;
         }
@@ -4873,8 +5288,21 @@ LearnJP.App = (function () {
       // Flashcard subtabs / filters / navigation / SRS rating / click-to-flip
       const fcSubtab = e.target.closest("[data-fc-subtab]");
       if (fcSubtab) {
+        stopShadowingRecognition();
         ui.flashcardSubtab = fcSubtab.getAttribute("data-fc-subtab");
         renderCurrentView();
+        return;
+      }
+      const shadowNav = e.target.closest("[data-shadow-nav]");
+      if (shadowNav) {
+        stopShadowingRecognition();
+        const deck = getShadowingDeck();
+        if (deck.length) {
+          const delta = Number(shadowNav.getAttribute("data-shadow-nav"));
+          ui.shadowIndex = (ui.shadowIndex + delta + deck.length) % deck.length;
+          ui.shadowResult = null;
+          renderCurrentView();
+        }
         return;
       }
       const fcFilter = e.target.closest("[data-fc-filter]");
@@ -5078,6 +5506,17 @@ LearnJP.App = (function () {
       if (e.target && e.target.id === "ai-topic-input") {
         ui.aiTopic = e.target.value;
       }
+      if (e.target && e.target.id === "quiz-typing-input" && ui.quiz) {
+        ui.quiz.typingValue = e.target.value;
+      }
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && e.target && e.target.id === "quiz-typing-input" && ui.quiz && !ui.quiz.answered) {
+        e.preventDefault();
+        const btn = document.querySelector('[data-action="submit-typing"]');
+        if (btn) btn.click();
+      }
     });
 
     document.addEventListener("change", function (e) {
@@ -5202,6 +5641,9 @@ LearnJP.runSelfTest = function () {
         assert(counts[t] && counts[t] > 0, ctx + " answerTile missing from bank: " + t);
         counts[t] -= 1;
       });
+    } else if (q.type === "typing") {
+      assert(Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0, ctx + " missing acceptedAnswers");
+      assert(Boolean(q.displayAnswer), ctx + " missing displayAnswer");
     } else {
       throw new Error(ctx + " unknown question type: " + q.type);
     }
@@ -5720,6 +6162,89 @@ LearnJP.runSelfTest = function () {
     assert(jumpFcBtn !== null, "Missing flashcard remediation link");
     jumpFcBtn.click();
     assert(LearnJP.App.getUiState().view === "flashcards", "Flashcard remediation link did not navigate to flashcards");
+    document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
+
+    // 14. P1-1 Shadow Speaking (supported & unsupported browser) + Typing Output Questions
+    LearnJP.Storage.resetAll();
+    const allTypingInUnits = [];
+    LearnJP.CourseData.units.forEach(function (u) {
+      u.questions.forEach(function (q) {
+        if (q.type === "typing") allTypingInUnits.push(q);
+      });
+    });
+    assert(allTypingInUnits.length >= 6, "Expected >= 6 built-in typing questions across courses, got " + allTypingInUnits.length);
+    assert(LearnJP.Audio.checkTypingAnswer("は", ["は", "ha"]) === true, "Typing matcher failed on exact hiragana");
+    assert(LearnJP.Audio.checkTypingAnswer("あつかった", ["暑かった", "あつかった"]) === true, "Typing matcher failed on kana variant");
+    assert(LearnJP.Audio.checkTypingAnswer("を", ["は", "ha"]) === false, "Typing matcher accepted wrong answer");
+
+    const simLike = LearnJP.Audio.compareJapaneseSpeech("わたしはたいわんじんです", ["私は台湾人です", "わたしはたいわんじんです"]);
+    assert(simLike.verdict === "like", "Speech similarity should judge exact match as like");
+    const simUnlike = LearnJP.Audio.compareJapaneseSpeech("さようなら", ["私は台湾人です", "わたしはたいわんじんです"]);
+    assert(simUnlike.verdict === "unlike", "Speech similarity should judge unrelated speech as unlike");
+
+    const origSR = window.SpeechRecognition;
+    const origWebkitSR = window.webkitSpeechRecognition;
+    try {
+      // 14A. Simulate unsupported browser -> clear prompt & typing fallback without crashing
+      window.SpeechRecognition = undefined;
+      window.webkitSpeechRecognition = undefined;
+      document.querySelector('[data-action="open-shadowing"]').click();
+      const unsupBox = document.querySelector(".speech-unsupported-box");
+      assert(unsupBox && unsupBox.textContent.indexOf("不支援語音辨識") !== -1, "Unsupported browser prompt missing");
+      const fallbackTypingBtn = document.querySelector('[data-action="shadow-fallback-typing"]');
+      assert(fallbackTypingBtn, "Missing typing fallback button on unsupported browser");
+      fallbackTypingBtn.click();
+
+      // 14B. Typing quiz: wrong answer shows correct answer & grammar explanation, right answer succeeds
+      const tModal = document.getElementById("quiz-modal");
+      assert(tModal && !tModal.hidden, "Typing fallback quiz modal did not open");
+      const tInput1 = document.getElementById("quiz-typing-input");
+      assert(tInput1, "Missing quiz-typing-input");
+      tInput1.value = "わざとまちがい";
+      tInput1.dispatchEvent(new Event("input", { bubbles: true }));
+      tModal.querySelector('[data-action="submit-typing"]').click();
+      const wrongFb = tModal.querySelector(".quiz-feedback.wrong");
+      assert(wrongFb !== null, "Wrong typing answer did not render wrong feedback");
+      assert(wrongFb.textContent.indexOf("正確答案") !== -1 && wrongFb.querySelector(".feedback-explain") !== null, "Wrong typing feedback must display correct answer and grammar explanation");
+
+      tModal.querySelector('[data-action="next-question"]').click();
+      const tq2 = LearnJP.App.getUiState().quiz.questions[1];
+      const tInput2 = document.getElementById("quiz-typing-input");
+      tInput2.value = tq2.acceptedAnswers[0];
+      tInput2.dispatchEvent(new Event("input", { bubbles: true }));
+      tModal.querySelector('[data-action="submit-typing"]').click();
+      assert(tModal.querySelector(".quiz-feedback.correct") !== null, "Correct typing answer did not succeed");
+      tModal.querySelector('[data-action="close-quiz"]').click();
+
+      // Verify Mistake Notebook renders missed typing question cleanly
+      document.querySelector('[data-fc-subtab="mistakes"]').click();
+      assert(document.querySelector(".mistake-item") !== null, "Missed typing question did not render in Mistake Notebook");
+
+      // 14C. Simulate supported browser with mock SpeechRecognition -> complete 1 shadowing turn
+      window.SpeechRecognition = function MockSpeechRec() {
+        this.lang = "ja-JP";
+        this.start = function () {
+          const deck = LearnJP.ChallengeData.getDailyBundle(LearnJP.Storage.getTodayStr(0), LearnJP.Storage.getState().level);
+          const spoken = deck && deck.expression ? (deck.expression.reading || LearnJP.stripRuby(deck.expression.jp)) : "こんにちは";
+          if (typeof this.onresult === "function") {
+            this.onresult({ results: [[{ transcript: spoken }]] });
+          }
+          if (typeof this.onend === "function") {
+            this.onend();
+          }
+        };
+        this.stop = function () {};
+      };
+      document.querySelector('[data-fc-subtab="shadowing"]').click();
+      const startRecBtn = document.querySelector('[data-action="start-shadow-rec"]');
+      assert(startRecBtn, "Supported browser must show start-shadow-rec button");
+      startRecBtn.click();
+      const likeFb = document.querySelector(".shadow-feedback.like");
+      assert(likeFb && likeFb.textContent.indexOf("聽起來很像") !== -1, "Supported browser shadowing did not produce like feedback");
+    } finally {
+      window.SpeechRecognition = origSR;
+      window.webkitSpeechRecognition = origWebkitSR;
+    }
     document.querySelector('#main-nav .nav-item[data-view="dashboard"]').click();
 
     document.getElementById("btn-toggle-furigana").click();

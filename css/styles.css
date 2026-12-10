@@ -2082,6 +2082,96 @@ ruby rt {
   }
 }
 
+/* =========================================================
+   P1-1 Shadow Speaking & Typing Output Practice
+   ========================================================= */
+.typing-quiz-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.typing-quiz-input {
+  width: 100%;
+  font-size: 1.08rem;
+  font-weight: 700;
+  padding: 12px 14px;
+}
+
+.typing-hint-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.shadow-card {
+  padding: 22px;
+}
+
+.shadow-target-box {
+  padding: 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+
+.shadow-jp {
+  font-size: 1.55rem;
+  font-weight: 800;
+  line-height: 1.65;
+}
+
+.shadow-zh {
+  margin-top: 6px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.shadow-mic-area {
+  text-align: center;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px dashed var(--primary);
+}
+
+.speech-unsupported-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(240, 140, 0, 0.45);
+  background: rgba(255, 212, 59, 0.14);
+  text-align: center;
+}
+
+.shadow-feedback {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+
+.shadow-feedback.like {
+  background: rgba(43, 138, 62, 0.1);
+  border-color: rgba(43, 138, 62, 0.45);
+}
+
+.shadow-feedback.close {
+  background: rgba(240, 140, 0, 0.12);
+  border-color: rgba(240, 140, 0, 0.45);
+}
+
+.shadow-feedback.unlike {
+  background: rgba(224, 49, 49, 0.1);
+  border-color: rgba(224, 49, 49, 0.4);
+}
+
 .ai-new-unit-card {
   display: flex;
   flex-direction: column;
