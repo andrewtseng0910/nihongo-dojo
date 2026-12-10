@@ -2690,7 +2690,8 @@ LearnJP.App = (function () {
             var state = e.started ? "✅ 已出聲" : "❌ 未出聲" + (e.error ? "（" + e.error + "）" : "");
             var stuck = (e.wasSpeaking || e.wasPending) ? " · 播放前有卡住的語音" : "";
             var voice = e.voice ? " · 語音：" + e.voice : "";
-            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck + voice);
+            var fb = e.fallback ? " · " + e.fallback : "";
+            return LearnJP.escapeHtml(t + " 「" + e.text + "」 " + state + stuck + voice + fb);
           }).join("<br>") +
           "</div>";
       })() +
@@ -5736,7 +5737,7 @@ LearnJP.App = (function () {
 })();
 
 // ==================== Built-in Automated Verification (?selftest=1) ====================
-LearnJP.runSelfTest = function () {
+LearnJP.runSelfTest = async function () {
   const assert = function (cond, msg) {
     if (!cond) throw new Error(msg);
   };
@@ -6463,6 +6464,9 @@ LearnJP.runSelfTest = function () {
       const fbLog = LearnJP.Audio.getTtsLog()[LearnJP.Audio.getTtsLog().length - 1];
       assert(fbLog && fbLog.voice === "Bad JA (ja-JP)" && fbLog.error === "synthesis-failed", "failing voice attempt must be logged with its name and error");
     } finally {
+      // Cancel the scheduled retry with the next voice so it does not fire
+      // after the fakes are restored.
+      LearnJP.Audio.cancelPendingTts();
       if (origSSDesc2) {
         Object.defineProperty(window, "speechSynthesis", origSSDesc2);
       } else {
@@ -6479,6 +6483,83 @@ LearnJP.runSelfTest = function () {
       }
       assert(window.speechSynthesis === origSS2, "speechSynthesis was not restored after voice-fallback stubbing");
       assert(window.SpeechSynthesisUtterance === origSU2, "SpeechSynthesisUtterance was not restored after voice-fallback stubbing");
+    }
+
+    // 19. Audio fallback: when every voice fails with synthesis-failed, the
+    // sentence must be played as a Google Translate TTS audio file.
+    const origSS3 = window.speechSynthesis;
+    const origSU3 = window.SpeechSynthesisUtterance;
+    const origAudio = window.Audio;
+    const origSSDesc3 = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const origSUDesc3 = Object.getOwnPropertyDescriptor(window, "SpeechSynthesisUtterance");
+    const origAudioDesc = Object.getOwnPropertyDescriptor(window, "Audio");
+    let fallbackSrc = "";
+    let fallbackResult = null;
+    const fakeSS3 = {
+      speaking: false,
+      pending: false,
+      cancel: function () {},
+      resume: function () {},
+      getVoices: function () {
+        return [{ name: "Bad JA", lang: "ja-JP" }];
+      },
+      addEventListener: function () {},
+      speak: function (u) {
+        if (u.onerror) u.onerror({ error: "synthesis-failed" });
+      }
+    };
+    function FakeUtter3(text) {
+      this.text = text;
+    }
+    function FakeAudio(src) {
+      fallbackSrc = src;
+      this.play = function () {
+        if (this.onplaying) this.onplaying();
+        return { catch: function () {} };
+      };
+    }
+    try {
+      Object.defineProperty(window, "speechSynthesis", { value: fakeSS3, configurable: true });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { value: FakeUtter3, configurable: true });
+      Object.defineProperty(window, "Audio", { value: FakeAudio, configurable: true });
+      LearnJP.Audio.speak("つぎのえきでおります。", undefined, true, function (r) {
+        fallbackResult = r;
+      });
+      // The voice retry (120ms) and the audio fallback are asynchronous,
+      // so wait for the chain to finish before asserting.
+      await new Promise(function (resolve) {
+        setTimeout(resolve, 800);
+      });
+      assert(fallbackSrc.indexOf("translate.google.com/translate_tts") !== -1, "audio fallback must use Google Translate TTS");
+      assert(fallbackSrc.indexOf("tl=ja") !== -1, "audio fallback URL must request Japanese");
+      assert(fallbackResult && fallbackResult.started === true, "audio fallback playing must report started:true");
+      const fbLog2 = LearnJP.Audio.getTtsLog()[LearnJP.Audio.getTtsLog().length - 1];
+      assert(fbLog2 && fbLog2.started === true && fbLog2.fallback === "已改用網路語音", "audio fallback must be logged as started with fallback note");
+    } finally {
+      LearnJP.Audio.cancelPendingTts();
+      if (origSSDesc3) {
+        Object.defineProperty(window, "speechSynthesis", origSSDesc3);
+      } else {
+        try {
+          delete window.speechSynthesis;
+        } catch (e) {}
+      }
+      if (origSUDesc3) {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", origSUDesc3);
+      } else {
+        try {
+          delete window.SpeechSynthesisUtterance;
+        } catch (e) {}
+      }
+      if (origAudioDesc) {
+        Object.defineProperty(window, "Audio", origAudioDesc);
+      } else {
+        try {
+          delete window.Audio;
+        } catch (e) {}
+      }
+      assert(window.speechSynthesis === origSS3, "speechSynthesis was not restored after audio-fallback stubbing");
+      assert(window.Audio === origAudio, "Audio was not restored after audio-fallback stubbing");
     }
 
     document.getElementById("btn-toggle-furigana").click();

@@ -4,6 +4,15 @@ LearnJP.Audio = (function () {
   let audioCtx = null;
   let lastTtsError = null;
   let ttsUnlocked = false;
+  // Timer for a pending speak retry / delayed speak after cancel, so tests
+  // (and callers) can cancel it before it fires.
+  let pendingRetryTimer = null;
+  function cancelPendingTts() {
+    if (pendingRetryTimer) {
+      clearTimeout(pendingRetryTimer);
+      pendingRetryTimer = null;
+    }
+  }
   // Last speak attempts, for the on-device TTS diagnostics card:
   // {at, text, wasSpeaking, wasPending, started, error}
   const ttsLog = [];
@@ -180,8 +189,61 @@ LearnJP.Audio = (function () {
           window.speechSynthesis.cancel();
         }
       } catch (e) {}
-      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "" };
+      const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "", fallback: "" };
       logTts(logEntry);
+      // Last resort when every voice fails: play the sentence as a real
+      // audio file from Google Translate TTS. This is what finally
+      // guarantees sound when the device's own TTS voices all fail.
+      let fallbackTried = false;
+      let fallbackPending = false;
+      const tryAudioFallback = function () {
+        if (fallbackTried) {
+          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+          return;
+        }
+        fallbackTried = true;
+        const err = lastTtsError || "";
+        if (err === "canceled" || err === "interrupted" || err === "not-allowed" || cleanText.length > 180) {
+          reportResult({ started: false, error: err || "synthesis-failed" });
+          return;
+        }
+        fallbackPending = true;
+        logEntry.fallback = "改用網路語音中";
+        try {
+          const url = "https://translate.google.com/translate_tts?ie=UTF-8&tl=ja&client=tw-ob&q=" + encodeURIComponent(cleanText);
+          const el = new window.Audio(url);
+          if (activeAudioEl) {
+            try {
+              activeAudioEl.pause();
+            } catch (e) {}
+          }
+          activeAudioEl = el;
+          el.onplaying = function () {
+            fallbackPending = false;
+            logEntry.started = true;
+            logEntry.error = "";
+            logEntry.fallback = "已改用網路語音";
+            reportResult({ started: true });
+          };
+          el.onerror = function () {
+            fallbackPending = false;
+            logEntry.fallback = "網路語音也失敗";
+            reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+          };
+          const playPromise = el.play();
+          if (playPromise && typeof playPromise.catch === "function") {
+            playPromise.catch(function () {
+              fallbackPending = false;
+              logEntry.fallback = "網路語音被瀏覽器擋住";
+              reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+            });
+          }
+        } catch (e) {
+          fallbackPending = false;
+          logEntry.fallback = "網路語音也失敗";
+          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+        }
+      };
       // Voice fallback chain: some Android TTS voices fail with
       // "synthesis-failed" for a given utterance while others work, so
       // try each Japanese voice in turn, then the browser default voice
@@ -213,7 +275,7 @@ LearnJP.Audio = (function () {
       let attempt = 0;
       const doSpeak = function () {
         if (attempt >= candidates.length) {
-          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+          tryAudioFallback();
           return;
         }
         const voice = candidates[attempt++];
@@ -239,34 +301,44 @@ LearnJP.Audio = (function () {
             // Retry with the next voice on a synthesis failure; a cancel or
             // interrupt is deliberate, so do not retry those.
             if ((err === "synthesis-failed" || err === "synthesis-unavailable" || err === "audio-busy" || err === "audio-hardware" || err === "network" || err === "language-unavailable") && attempt < candidates.length) {
-              setTimeout(doSpeak, 120);
+              pendingRetryTimer = setTimeout(doSpeak, 120);
             } else {
-              reportResult({ started: false, error: err });
+              tryAudioFallback();
             }
           };
           window.speechSynthesis.speak(utter);
-          // If nothing starts within 3000ms (e.g. auto-play blocked without
+          // If nothing starts within 6000ms (e.g. auto-play blocked without
           // a user gesture), report it so the caller can tell the user to tap play.
           if (typeof onResult === "function") {
             setTimeout(function () {
-              if (!logEntry.started) logEntry.error = logEntry.error || "not-started";
+              if (logEntry.started) return;
+              if (fallbackPending) {
+                setTimeout(function () {
+                  if (!logEntry.started) {
+                    logEntry.error = logEntry.error || "not-started";
+                    reportResult({ started: false, error: "not-started" });
+                  }
+                }, 6000);
+                return;
+              }
+              logEntry.error = logEntry.error || "not-started";
               reportResult({ started: false, error: "not-started" });
-            }, 3000);
+            }, 6000);
           }
         } catch (e) {
           lastTtsError = (e && e.message) || "speak-failed";
           logEntry.error = lastTtsError;
           if (attempt < candidates.length) {
-            setTimeout(doSpeak, 120);
+            pendingRetryTimer = setTimeout(doSpeak, 120);
           } else {
-            reportResult({ started: false, error: lastTtsError });
+            tryAudioFallback();
           }
         }
       };
       if (wasSpeaking || wasPending) {
         // Let the cancel finish first; speaking in the same tick is dropped
         // on some Android Chrome builds.
-        setTimeout(doSpeak, 150);
+        pendingRetryTimer = setTimeout(doSpeak, 150);
       } else {
         doSpeak();
       }
@@ -554,6 +626,7 @@ LearnJP.Audio = (function () {
     getTtsStatus: getTtsStatus,
     checkTts: checkTts,
     unlockTts: unlockTts,
+    cancelPendingTts: cancelPendingTts,
     isTtsUnlocked: isTtsUnlocked,
     getTtsLog: getTtsLog,
     get lastTtsError() {
