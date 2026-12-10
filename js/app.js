@@ -2666,11 +2666,13 @@ LearnJP.App = (function () {
       '<section class="card col-6">' +
       '<div class="card-title-row">' +
       '<h2 class="card-title">🔊 語音朗讀檢查</h2>' +
+      '<span class="badge badge-neutral">v17</span>' +
       "</div>" +
-      '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">聽力或朗讀沒聲音時，先在這裡檢查：瀏覽器有沒有支援語音朗讀、有沒有偵測到日文語音。</p>' +
+      '<p style="margin:0 0 12px;font-size:0.9rem;color:var(--text-muted)">聽力或朗讀沒聲音時，先在這裡檢查：瀏覽器有沒有支援語音朗讀、有沒有偵測到日文語音，或直接試聽網路語音備援。</p>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
       '<button type="button" class="btn btn-primary" data-action="check-tts">🔍 檢查語音朗讀</button>' +
       '<button type="button" class="btn btn-ghost" data-action="test-tts-speak">🔊 試聽一句日文</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="test-tts-network">🌐 試聽網路語音</button>' +
       "</div>" +
       (ui.ttsDiag
         ? '<div class="ai-diag-box ' +
@@ -4330,7 +4332,19 @@ LearnJP.App = (function () {
       const speakBtn = e.target.closest("[data-speak]");
       if (speakBtn) {
         e.stopPropagation();
-        handleSpeakResult(LearnJP.Audio.speak(speakBtn.getAttribute("data-speak"), undefined, undefined, undefined, "manual"));
+        handleSpeakResult(
+          LearnJP.Audio.speak(
+            speakBtn.getAttribute("data-speak"),
+            undefined,
+            undefined,
+            function (res) {
+              if (res && !res.started && res.error !== "canceled" && res.error !== "interrupted") {
+                showToast("🔇 朗讀未能出聲，請確認網路連線或到「雲端與 AI → 語音朗讀檢查」查看紀錄。");
+              }
+            },
+            "manual"
+          )
+        );
         updateHeader();
         return;
       }
@@ -4961,7 +4975,40 @@ LearnJP.App = (function () {
           return;
         }
         if (act === "test-tts-speak") {
-          handleSpeakResult(LearnJP.Audio.speak("おはようございます。きょうもげんきですね。", undefined, true, undefined, "test"));
+          handleSpeakResult(
+            LearnJP.Audio.speak(
+              "おはようございます。きょうもげんきですね。",
+              undefined,
+              true,
+              function () {
+                if (ui.view === "cloud") renderCurrentView();
+              },
+              "test"
+            )
+          );
+          setTimeout(function () {
+            if (ui.view === "cloud") renderCurrentView();
+          }, 300);
+          return;
+        }
+        if (act === "test-tts-network") {
+          if (LearnJP.Audio && typeof LearnJP.Audio.speakNetwork === "function") {
+            LearnJP.Audio.speakNetwork(
+              "つぎのえきでおります。",
+              undefined,
+              true,
+              function (res) {
+                if (res && !res.started) {
+                  showToast("🔇 網路語音無法播放，請檢查網路連線與下方朗讀紀錄。");
+                }
+                if (ui.view === "cloud") renderCurrentView();
+              },
+              "manual"
+            );
+            setTimeout(function () {
+              if (ui.view === "cloud") renderCurrentView();
+            }, 300);
+          }
           return;
         }
         if (act === "sync-cloud-now" && LearnJP.CloudSync) {
@@ -6562,6 +6609,160 @@ LearnJP.runSelfTest = async function () {
       }
       assert(window.speechSynthesis === origSS3, "speechSynthesis was not restored after audio-fallback stubbing");
       assert(window.Audio === origAudio, "Audio was not restored after audio-fallback stubbing");
+    }
+
+    // 20. Document meta referrer policy must be no-referrer so Google Translate
+    // TTS audio requests are not rejected with HTTP 404 by hotlink checks.
+    const metaReferrer = document.querySelector('meta[name="referrer"]');
+    assert(
+      metaReferrer && String(metaReferrer.getAttribute("content") || "").toLowerCase() === "no-referrer",
+      'index.html must include <meta name="referrer" content="no-referrer"> for network TTS audio'
+    );
+
+    // 21. Secondary network TTS endpoint fallback: if primary tw-ob URL fails,
+    // audio fallback must automatically retry translate.googleapis.com (client=gtx).
+    const origSS4 = window.speechSynthesis;
+    const origSU4 = window.SpeechSynthesisUtterance;
+    const origAudio4 = window.Audio;
+    const origSSDesc4 = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const origSUDesc4 = Object.getOwnPropertyDescriptor(window, "SpeechSynthesisUtterance");
+    const origAudioDesc4 = Object.getOwnPropertyDescriptor(window, "Audio");
+    const triedUrls = [];
+    let secondaryResult = null;
+    const fakeSS4 = {
+      speaking: false,
+      pending: false,
+      cancel: function () {},
+      resume: function () {},
+      getVoices: function () {
+        return [];
+      },
+      addEventListener: function () {},
+      speak: function (u) {
+        if (u.onerror) u.onerror({ error: "synthesis-failed" });
+      }
+    };
+    function FakeUtter4(text) {
+      this.text = text;
+    }
+    function FakeAudioSecondary(src) {
+      triedUrls.push(src);
+      const isPrimary = src.indexOf("client=tw-ob") !== -1;
+      this.pause = function () {};
+      this.play = function () {
+        const self = this;
+        if (isPrimary) {
+          return {
+            catch: function (fn) {
+              fn({ name: "NotSupportedError" });
+            }
+          };
+        }
+        setTimeout(function () {
+          if (self.onplaying) self.onplaying();
+        }, 10);
+        return { catch: function () {} };
+      };
+    }
+    try {
+      Object.defineProperty(window, "speechSynthesis", { value: fakeSS4, configurable: true });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { value: FakeUtter4, configurable: true });
+      Object.defineProperty(window, "Audio", { value: FakeAudioSecondary, configurable: true });
+      LearnJP.Audio.speak("つぎのえきでおります。", undefined, true, function (r) {
+        secondaryResult = r;
+      }, "test");
+      await new Promise(function (resolve) {
+        setTimeout(resolve, 350);
+      });
+      assert(triedUrls.length === 2, "must try both primary and secondary Google TTS endpoints");
+      assert(triedUrls[0].indexOf("client=tw-ob") !== -1, "first endpoint must be client=tw-ob");
+      assert(triedUrls[1].indexOf("translate.googleapis.com/translate_tts") !== -1 && triedUrls[1].indexOf("client=gtx") !== -1, "second endpoint must be translate.googleapis.com client=gtx");
+      assert(secondaryResult && secondaryResult.started === true, "secondary endpoint success must report started:true");
+      const secLog = LearnJP.Audio.getTtsLog()[LearnJP.Audio.getTtsLog().length - 1];
+      assert(secLog && secLog.started === true && secLog.fallback === "已改用備援網路語音", "secondary fallback must be logged");
+    } finally {
+      LearnJP.Audio.cancelPendingTts();
+      if (origSSDesc4) {
+        Object.defineProperty(window, "speechSynthesis", origSSDesc4);
+      } else {
+        try { delete window.speechSynthesis; } catch (e) {}
+      }
+      if (origSUDesc4) {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", origSUDesc4);
+      } else {
+        try { delete window.SpeechSynthesisUtterance; } catch (e) {}
+      }
+      if (origAudioDesc4) {
+        Object.defineProperty(window, "Audio", origAudioDesc4);
+      } else {
+        try { delete window.Audio; } catch (e) {}
+      }
+      assert(window.speechSynthesis === origSS4, "speechSynthesis was not restored after secondary-endpoint stubbing");
+      assert(window.Audio === origAudio4, "Audio was not restored after secondary-endpoint stubbing");
+    }
+
+    // 22. Long sentence chunking + shared unlocked Audio reuse
+    const longJp = "すみません、このりんごはひとついくらですか。ひゃくごじゅうえんです。じゃあ、みっつください。あしたの映画はなんじからですか。ごごにじからです。じゃあ、いちじはんに駅のまえで会いましょう。田中さんはまいあさ電車で会社へ行きますか。いいえ、わたしの家は駅からとおいですから、バスで行きます。";
+    const chunks = LearnJP.Audio.splitTextForAudio(longJp, 80);
+    assert(Array.isArray(chunks) && chunks.length >= 2, "long Japanese text must be split into multiple chunks");
+    assert(chunks.every(function (c) { return c.length <= 80; }), "every audio chunk must respect maxLen");
+
+    // 23. Shared unlocked Audio element reuse: unlocking via unlockTts() on a
+    // user gesture must allow async fallback to reuse the exact same element
+    // (avoiding NotAllowedError on mobile browsers).
+    const origSS5 = window.speechSynthesis;
+    const origSU5 = window.SpeechSynthesisUtterance;
+    const origAudio5 = window.Audio;
+    const origSSDesc5 = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const origSUDesc5 = Object.getOwnPropertyDescriptor(window, "SpeechSynthesisUtterance");
+    const origAudioDesc5 = Object.getOwnPropertyDescriptor(window, "Audio");
+    let createdCount = 0;
+    let reusedSrc = "";
+    function FakeReusableAudio(src) {
+      createdCount++;
+      this.src = src || "";
+      this.muted = false;
+      this.paused = true;
+      this.pause = function () { this.paused = true; };
+      this.play = function () {
+        this.paused = false;
+        const self = this;
+        if (this.src && this.src.indexOf("translate.google.com/translate_tts") !== -1) {
+          reusedSrc = this.src;
+          if (self.onplaying) self.onplaying();
+        }
+        return Promise.resolve();
+      };
+    }
+    try {
+      Object.defineProperty(window, "speechSynthesis", { value: fakeSS4, configurable: true });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { value: FakeUtter4, configurable: true });
+      Object.defineProperty(window, "Audio", { value: FakeReusableAudio, configurable: true });
+      LearnJP.Audio.unlockTts();
+      await new Promise(function (resolve) { setTimeout(resolve, 30); });
+      LearnJP.Audio.speak("つぎのえきでおります。", undefined, true, undefined, "test");
+      await new Promise(function (resolve) { setTimeout(resolve, 250); });
+      assert(createdCount === 1, "unlocked shared Audio element must be reused instead of creating a new Audio asynchronously (got " + createdCount + ")");
+      assert(reusedSrc.indexOf("translate.google.com/translate_tts") !== -1, "reused shared Audio element must play Google TTS URL");
+    } finally {
+      LearnJP.Audio.cancelPendingTts();
+      if (origSSDesc5) {
+        Object.defineProperty(window, "speechSynthesis", origSSDesc5);
+      } else {
+        try { delete window.speechSynthesis; } catch (e) {}
+      }
+      if (origSUDesc5) {
+        Object.defineProperty(window, "SpeechSynthesisUtterance", origSUDesc5);
+      } else {
+        try { delete window.SpeechSynthesisUtterance; } catch (e) {}
+      }
+      if (origAudioDesc5) {
+        Object.defineProperty(window, "Audio", origAudioDesc5);
+      } else {
+        try { delete window.Audio; } catch (e) {}
+      }
+      assert(window.speechSynthesis === origSS5, "speechSynthesis was not restored after reusable-audio stubbing");
+      assert(window.Audio === origAudio5, "Audio was not restored after reusable-audio stubbing");
     }
 
     document.getElementById("btn-toggle-furigana").click();

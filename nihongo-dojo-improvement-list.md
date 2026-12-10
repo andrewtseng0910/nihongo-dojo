@@ -203,11 +203,11 @@
 
 ## 📍 目前交接進度（跨裝置接續開發備忘）
 
-- **更新時間**：2026-12-10 晚間（最新提交 `7c56051`）
+- **更新時間**：2026-12-10 晚間（v17 TTS 根因修復，待使用者手機實測結案）
 - **已完成項目**：`P0-1`（SM-2/Leitner SRS）、`P0-2`（N5 100 漢字專區）、`P0-3`（N5 32 題計時模擬考與弱點報告）、`P1-1`（`ja-JP` 口說跟讀與不支援降級打字＋填空打字產出題）
 - **新增檔案**：`js/data-kanji.js`、`js/data-mock-n5.js`
-- **Service Worker 快取版本**：`sw.js` 目前為 `nihongo-dojo-v16`（每次改 `js/` 或 `css/` 都要跟著升版，否則已安裝的 PWA 會繼續吃舊快取）
-- **自動化驗證方式**：以無頭 Chrome 開啟 `index.html?selftest=1`，目前內建 **19 組自動化測試**（均須顯示 `data-selftest="PASSED"` / `ALL_SELFTESTS_PASSED` 且零 JS 錯誤；注意 `runSelfTest` 現在是 async，自測徽章是 `display:none`，只能從 DOM 看，不能從畫面看）
+- **Service Worker 快取版本**：`sw.js` 目前為 `nihongo-dojo-v17`（每次改 `js/` 或 `css/` 都要跟著升版，否則已安裝的 PWA 會繼續吃舊快取；頁面導覽已改為 Network-First 以加速更新生效）
+- **自動化驗證方式**：以無頭 Chrome 開啟 `index.html?selftest=1`，目前內建 **23 組自動化測試**（均須顯示 `data-selftest="PASSED"` / `ALL_SELFTESTS_PASSED` 且零 JS 錯誤；注意 `runSelfTest` 現在是 async，自測徽章是 `display:none`，只能從 DOM 看，不能從畫面看）
 - **下一步待辦**：從 **`P1-2. 聽力升級：真人錄音優先，TTS 為備援`** 開始（可沿用 `js/audio.js` 已建立的 `playTrack()` 與 `js/data-mock-n5.js` 的 `audioTracks` 分離音檔結構）
 - **其他待修筆記**：在處理 `P1-3 AI 出題品管` 時（或提前單獨修正），一併補強 `js/ai-generator.js` 的 `generateCourseUnit`（補齊題目欄位 Schema、提高 `maxOutputTokens`、`tryGeminiModel` JSON 解析容錯與 `openLessonPreview` 空值防護）
 
@@ -228,6 +228,16 @@
 4. `9b21bce`：`synthesis-failed` 時逐一換下一個日文語音再試，最後試瀏覽器預設語音；紀錄寫明用的是哪個語音。
 5. `ac28d48`：全部語音都失敗時，改播 Google 翻譯 TTS 的真人語音 MP3（`translate.google.com/translate_tts?...&tl=ja&client=tw-ob`）；已用 curl 驗證該網址對出問題的句子回 HTTP 200 `audio/mpeg`。
 6. `7c56051`：紀錄改寫真正的 `Audio.play()` 拒絕原因（`NotAllowedError`＝沒有最近的點按、自動播放被擋；`NotSupportedError`＝音檔載入／解碼失敗），以及每一次嘗試的來源（自動播放／手動播放／語音檢查）。
+7. **v17 根因定位與修復（2026-12-10 晚間）**：
+   - **實測定位到的兩大真正根因**：
+     1. **Google Translate TTS 反盜連 `Referer` 阻擋（100% 必發 HTTP 404）**：之前用 `curl` 測時沒帶 `Referer` 回 `200 audio/mpeg`，但從 GitHub Pages（`https://andrewtseng0910.github.io/`）由 `<audio>` 請求時會帶上 `Referer`，實測 `curl -H "Referer: https://andrewtseng0910.github.io/"` 與真實 Chrome 均 100% 回 **`HTTP 404` / `MEDIA_ERR_SRC_NOT_SUPPORTED (code=4)`**，導致先前所有網路語音備援全部失敗。
+     2. **非同步 `new Audio()` 失去使用者手勢授權（Android Chrome `NotAllowedError`）＋ 多次 `speak()` 重疊競態**：在裝置語音失敗並經過 `setTimeout` 重試後才 `new Audio()` 會被行動版 Chrome 擋下；且前一次 `speak()` 未清除計時器與過期 `onerror`。
+   - **本次修正內容**（`index.html`、`js/audio.js`、`js/app.js`、`js/ai-generator.js`、`sw.js`）：
+     - `index.html` 加入 `<meta name="referrer" content="no-referrer">`，並在 `js/ai-generator.js` 各 `fetch()` 明確保留 `referrerPolicy: "strict-origin-when-cross-origin"`（避免影響設定了 HTTP Referrer 限制的 Gemini/OpenAI Key）。
+     - `js/audio.js` 改用使用者首次手勢（`pointerdown`/`keydown`/手動點按）預先解鎖的共用 `HTMLAudioElement` 供非同步備援重用；加入 `speakSeq` 防止重疊播放互相覆寫；優先挑選 `localService` 日文語音並縮短重試間隔；連續 2 次裝置語音全失敗後自動於點按當下同步改播網路語音；補上第二端點備援（`translate.googleapis.com/...&client=gtx`）、慢速 `playbackRate` 與長句自動分段播放。
+     - `js/app.js` 雲端頁「語音朗讀檢查」卡新增 `v17` 標記與「🌐 試聽網路語音」測試鈕、測試後自動更新朗讀紀錄；手動 `[data-speak]` 失敗亦跳提示；自測擴充至 23 組（`#20–#23`）。
+     - `sw.js` 快取升版至 `nihongo-dojo-v17`，且 HTML 導覽改為 Network-First，連網重整即吃最新 `index.html`。
+   - **已驗證**：無頭 Chrome `index.html?selftest=1` 23 組全數 `PASSED`，且在真實 Chrome 經由 `http://127.0.0.1` 實測原先失敗的兩句（「つぎのえきでおります。」與「かいぎのじかんがごごさんじにへんこうになりましたので、おしらせします。」）均確認 `started: true`（`已改用網路語音`）。待使用者於 Android Chrome 實機測試（確認卡片顯示 `v17`）後即可勾選結案。
 
 **目前掌握的關鍵證據（使用者從手機貼回的紀錄）：**
 

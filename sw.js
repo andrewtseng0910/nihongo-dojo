@@ -1,4 +1,4 @@
-const CACHE_NAME = "nihongo-dojo-v16";
+const CACHE_NAME = "nihongo-dojo-v17";
 
 const APP_SHELL_FILES = [
   "./",
@@ -83,6 +83,28 @@ self.addEventListener("fetch", function (event) {
         })
         .catch(function () {
           return caches.match(req);
+        })
+    );
+    return;
+  }
+
+  // Network-First for HTML navigation so PWA updates (e.g. meta referrer / new scripts) apply immediately when online
+  if (req.mode === "navigate" || url.pathname.endsWith("/index.html")) {
+    event.respondWith(
+      fetch(req)
+        .then(function (networkRes) {
+          if (networkRes && networkRes.ok) {
+            const copy = networkRes.clone();
+            caches.open(CACHE_NAME).then(function (cache) {
+              cache.put(req, copy);
+            });
+          }
+          return networkRes;
+        })
+        .catch(function () {
+          return caches.match(req).then(function (c) {
+            return c || caches.match("./index.html");
+          });
         })
     );
     return;

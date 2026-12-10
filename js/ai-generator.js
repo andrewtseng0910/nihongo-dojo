@@ -304,6 +304,7 @@ LearnJP.AiGenerator = (function () {
     try {
       res = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
+        referrerPolicy: "strict-origin-when-cross-origin",
         headers: {
           "Content-Type": "application/json",
           "Authorization": "Bearer " + apiKey
@@ -351,6 +352,7 @@ LearnJP.AiGenerator = (function () {
     try {
       res = await fetch(endpoint, {
         method: "POST",
+        referrerPolicy: "strict-origin-when-cross-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
@@ -403,7 +405,8 @@ LearnJP.AiGenerator = (function () {
   async function discoverGeminiModels(apiKey) {
     try {
       const res = await fetch(
-        "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey)
+        "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey),
+        { referrerPolicy: "strict-origin-when-cross-origin" }
       );
       if (!res.ok) return [];
       const data = await res.json();

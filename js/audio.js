@@ -4,17 +4,82 @@ LearnJP.Audio = (function () {
   let audioCtx = null;
   let lastTtsError = null;
   let ttsUnlocked = false;
+  let speakSeq = 0;
+  let activeUtterance = null;
+  let consecutiveDeviceFailures = 0;
+  // Reusable HTMLAudioElement unlocked inside a user gesture so async fallback
+  // playback after speechSynthesis errors is not rejected with NotAllowedError
+  // on Android Chrome / iOS Safari.
+  const SILENT_WAV_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+  let sharedAudioEl = null;
+  let sharedAudioUnlocked = false;
+  let activeAudioEl = null;
+
+  function stopActiveAudio() {
+    if (!activeAudioEl) return;
+    try {
+      activeAudioEl.onplaying = null;
+      activeAudioEl.onerror = null;
+      activeAudioEl.onended = null;
+      activeAudioEl.pause();
+      activeAudioEl.currentTime = 0;
+    } catch (e) {
+      // ignore
+    }
+    activeAudioEl = null;
+  }
+
+  function unlockSharedAudio() {
+    try {
+      if (typeof window.Audio !== "function") return;
+      if (sharedAudioEl && sharedAudioUnlocked && sharedAudioEl instanceof window.Audio) return;
+      if (activeAudioEl && !activeAudioEl.paused) return;
+      if (!sharedAudioEl || !(sharedAudioEl instanceof window.Audio)) {
+        sharedAudioEl = new window.Audio();
+        sharedAudioUnlocked = false;
+      }
+      sharedAudioEl.muted = true;
+      sharedAudioEl.src = SILENT_WAV_URI;
+      const p = sharedAudioEl.play();
+      if (p && typeof p.then === "function") {
+        p.then(function () {
+          sharedAudioUnlocked = true;
+          try {
+            if (sharedAudioEl && sharedAudioEl.src === SILENT_WAV_URI) {
+              sharedAudioEl.pause();
+              sharedAudioEl.currentTime = 0;
+            }
+            if (sharedAudioEl) sharedAudioEl.muted = false;
+          } catch (e) {}
+        }).catch(function () {
+          try {
+            if (sharedAudioEl) sharedAudioEl.muted = false;
+          } catch (e) {}
+        });
+      } else {
+        sharedAudioUnlocked = true;
+        try {
+          sharedAudioEl.muted = false;
+        } catch (e) {}
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
   // Timer for a pending speak retry / delayed speak after cancel, so tests
   // (and callers) can cancel it before it fires.
   let pendingRetryTimer = null;
   function cancelPendingTts() {
+    speakSeq++;
     if (pendingRetryTimer) {
       clearTimeout(pendingRetryTimer);
       pendingRetryTimer = null;
     }
+    stopActiveAudio();
   }
   // Last speak attempts, for the on-device TTS diagnostics card:
-  // {at, text, wasSpeaking, wasPending, started, error}
+  // {at, text, wasSpeaking, wasPending, started, error, voice, fallback, source}
   const ttsLog = [];
   function logTts(entry) {
     ttsLog.push(entry);
@@ -44,6 +109,7 @@ LearnJP.Audio = (function () {
     getVoicesSafe();
     if (typeof window.speechSynthesis !== "undefined" && window.speechSynthesis && typeof window.speechSynthesis.addEventListener === "function") {
       window.speechSynthesis.addEventListener("voiceschanged", function () {
+        consecutiveDeviceFailures = 0;
         getVoicesSafe();
       });
     }
@@ -72,6 +138,7 @@ LearnJP.Audio = (function () {
 
   // Wait up to ~2s for voices to load, then report the TTS status.
   function checkTts() {
+    consecutiveDeviceFailures = 0;
     return new Promise(function (resolve) {
       const first = getTtsStatus();
       if (!first.supported || first.voicesCount > 0) {
@@ -109,10 +176,12 @@ LearnJP.Audio = (function () {
     }) || null;
   }
 
-  // Unlock TTS after a real user gesture: Android Chrome can silently
-  // drop speechSynthesis.speak() calls made before any interaction.
+  // Unlock TTS and shared HTMLAudioElement after a real user gesture:
+  // Android Chrome can silently drop speechSynthesis.speak() calls or reject
+  // async Audio.play() with NotAllowedError before interaction.
   function unlockTts() {
     ttsUnlocked = true;
+    unlockSharedAudio();
     try {
       getVoicesSafe();
       if (window.speechSynthesis && typeof window.speechSynthesis.resume === "function") {
@@ -123,6 +192,210 @@ LearnJP.Audio = (function () {
     }
   }
 
+  function splitTextForAudio(text, maxLen) {
+    const limit = maxLen || 160;
+    const clean = String(text || "").trim();
+    if (!clean) return [];
+    if (clean.length <= limit) return [clean];
+    const parts = clean.split(/([。！？!?\n]+)/);
+    const sentences = [];
+    for (let i = 0; i < parts.length; i += 2) {
+      const seg = (parts[i] || "") + (parts[i + 1] || "");
+      if (seg.trim()) sentences.push(seg.trim());
+    }
+    const chunks = [];
+    let current = "";
+    const pushHard = function (s) {
+      for (let pos = 0; pos < s.length; pos += limit) {
+        chunks.push(s.slice(pos, pos + limit));
+      }
+    };
+    sentences.forEach(function (s) {
+      if (s.length > limit) {
+        if (current) {
+          chunks.push(current);
+          current = "";
+        }
+        const sub = s.split(/([、，,]+)/);
+        let subCur = "";
+        for (let j = 0; j < sub.length; j += 2) {
+          const piece = (sub[j] || "") + (sub[j + 1] || "");
+          if (!piece.trim()) continue;
+          if ((subCur + piece).length <= limit) {
+            subCur += piece;
+          } else {
+            if (subCur) chunks.push(subCur);
+            if (piece.length > limit) {
+              pushHard(piece);
+              subCur = "";
+            } else {
+              subCur = piece;
+            }
+          }
+        }
+        if (subCur) chunks.push(subCur);
+      } else if ((current + s).length <= limit) {
+        current += s;
+      } else {
+        if (current) chunks.push(current);
+        current = s;
+      }
+    });
+    if (current) chunks.push(current);
+    return chunks.length ? chunks : [clean.slice(0, limit)];
+  }
+
+  function buildNetworkTtsUrls(chunk) {
+    const q = encodeURIComponent(chunk);
+    return [
+      "https://translate.google.com/translate_tts?ie=UTF-8&tl=ja&client=tw-ob&q=" + q,
+      "https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=ja&client=gtx&q=" + q
+    ];
+  }
+
+  function playNetworkAudio(cleanText, useSlow, logEntry, mySeq, reportResult, onStateChange) {
+    if (mySeq !== speakSeq) return;
+    if (typeof window.Audio !== "function") {
+      logEntry.fallback = "網路語音不支援";
+      if (onStateChange) onStateChange(false);
+      reportResult({ started: false, error: lastTtsError || "audio-unsupported" });
+      return;
+    }
+    const chunks = splitTextForAudio(cleanText, 160);
+    if (!chunks.length) {
+      if (onStateChange) onStateChange(false);
+      reportResult({ started: false, error: "empty-text" });
+      return;
+    }
+    if (onStateChange) onStateChange(true);
+    logEntry.fallback = "改用網路語音中";
+    let chunkIdx = 0;
+    let endpointIdx = 0;
+
+    const acquireAudioEl = function (url) {
+      stopActiveAudio();
+      let el;
+      if (sharedAudioEl && sharedAudioUnlocked && sharedAudioEl instanceof window.Audio) {
+        el = sharedAudioEl;
+        try {
+          el.pause();
+        } catch (e) {}
+        el.onplaying = null;
+        el.onerror = null;
+        el.onended = null;
+        el.muted = false;
+        el.src = url;
+      } else {
+        el = new window.Audio(url);
+      }
+      try {
+        el.playbackRate = useSlow ? 0.75 : 1.0;
+      } catch (e) {}
+      activeAudioEl = el;
+      return el;
+    };
+
+    const playNextChunk = function () {
+      if (mySeq !== speakSeq) return;
+      if (chunkIdx >= chunks.length) return;
+      const urls = buildNetworkTtsUrls(chunks[chunkIdx]);
+      const url = urls[endpointIdx];
+      let chunkSettled = false;
+
+      const trySecondaryOrFail = function (reasonLabel) {
+        if (chunkSettled || mySeq !== speakSeq) return;
+        chunkSettled = true;
+        if (endpointIdx + 1 < urls.length && reasonLabel.indexOf("NotAllowedError") === -1) {
+          endpointIdx++;
+          playNextChunk();
+          return;
+        }
+        if (onStateChange) onStateChange(false);
+        logEntry.fallback = reasonLabel;
+        reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+      };
+
+      try {
+        const el = acquireAudioEl(url);
+        el.onplaying = function () {
+          if (mySeq !== speakSeq) return;
+          if (onStateChange) onStateChange(false);
+          logEntry.started = true;
+          logEntry.error = "";
+          logEntry.fallback = endpointIdx === 0 ? "已改用網路語音" : "已改用備援網路語音";
+          reportResult({ started: true });
+        };
+        el.onended = function () {
+          if (mySeq !== speakSeq) return;
+          chunkIdx++;
+          if (chunkIdx < chunks.length) {
+            playNextChunk();
+          }
+        };
+        el.onerror = function () {
+          trySecondaryOrFail("網路語音也失敗");
+        };
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(function (playErr) {
+            if (mySeq !== speakSeq) return;
+            // Record the real reason: NotAllowedError = autoplay blocked
+            // (no recent user gesture); NotSupportedError = the audio
+            // itself could not be loaded/decoded.
+            const playErrName = playErr && playErr.name ? playErr.name : "play-failed";
+            trySecondaryOrFail("網路語音被擋住（" + playErrName + "）");
+          });
+        }
+      } catch (e) {
+        trySecondaryOrFail("網路語音也失敗");
+      }
+    };
+
+    playNextChunk();
+  }
+
+  // Direct network TTS playback (used by the diagnostics "試聽網路語音" button).
+  function speakNetwork(jpText, slowOverride, skipMetric, onResult, source) {
+    const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
+    if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
+    if (source === "manual") unlockSharedAudio();
+    cancelPendingTts();
+    const mySeq = speakSeq;
+    let useSlow = false;
+    try {
+      useSlow =
+        typeof slowOverride === "boolean"
+          ? slowOverride
+          : Boolean(LearnJP.Storage && LearnJP.Storage.getState().prefs.slowAudio);
+    } catch (e) {
+      useSlow = false;
+    }
+    let resultReported = false;
+    const reportResult = function (res) {
+      if (resultReported) return;
+      resultReported = true;
+      if (typeof onResult === "function") {
+        try {
+          onResult(res);
+        } catch (e) {}
+      }
+    };
+    const logEntry = {
+      at: Date.now(),
+      text: cleanText.slice(0, 20),
+      wasSpeaking: false,
+      wasPending: false,
+      started: false,
+      error: "",
+      voice: "(網路語音)",
+      fallback: "",
+      source: source || "test"
+    };
+    logTts(logEntry);
+    playNetworkAudio(cleanText, useSlow, logEntry, mySeq, reportResult);
+    return { supported: true, hasJaVoice: true, reason: "ok" };
+  }
+
   // onResult (optional 4th arg) is called once with {started:boolean, error?}:
   // onstart -> started:true; all voices tried / 6000ms without onstart ->
   // started:false. Callers use it to detect a silently-blocked auto-play.
@@ -131,6 +404,18 @@ LearnJP.Audio = (function () {
   function speak(jpText, slowOverride, skipMetric, onResult, source) {
     const cleanText = LearnJP.stripRuby ? LearnJP.stripRuby(jpText) : String(jpText || "");
     if (!cleanText.trim()) return { supported: false, hasJaVoice: false, reason: "unsupported" };
+
+    if (source === "manual") {
+      ttsUnlocked = true;
+      unlockSharedAudio();
+    } else if (source === "test") {
+      consecutiveDeviceFailures = 0;
+    }
+
+    // Cancel any previous pending retry or playing audio so overlapping
+    // calls never stomp each other or leak stale onerror codes.
+    cancelPendingTts();
+    const mySeq = speakSeq;
 
     // Daily metrics must never be able to kill speech: guard them.
     try {
@@ -171,7 +456,7 @@ LearnJP.Audio = (function () {
       if (typeof window.speechSynthesis === "undefined" || typeof window.SpeechSynthesisUtterance === "undefined") {
         lastTtsError = "unsupported";
         reportResult({ started: false, error: "unsupported" });
-        logTts({ at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: false, wasPending: false, started: false, error: "unsupported" });
+        logTts({ at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: false, wasPending: false, started: false, error: "unsupported", voice: "", fallback: "", source: source || "" });
         return { supported: false, hasJaVoice: false, reason: "unsupported" };
       }
       if (typeof window.speechSynthesis.resume === "function") {
@@ -193,93 +478,76 @@ LearnJP.Audio = (function () {
       } catch (e) {}
       const logEntry = { at: Date.now(), text: cleanText.slice(0, 20), wasSpeaking: wasSpeaking, wasPending: wasPending, started: false, error: "", voice: "", fallback: "", source: source || "" };
       logTts(logEntry);
-      // Last resort when every voice fails: play the sentence as a real
-      // audio file from Google Translate TTS. This is what finally
-      // guarantees sound when the device's own TTS voices all fail.
-      let fallbackTried = false;
-      let fallbackPending = false;
-      const tryAudioFallback = function () {
-        if (fallbackTried) {
-          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
-          return;
-        }
-        fallbackTried = true;
-        const err = lastTtsError || "";
-        if (err === "canceled" || err === "interrupted" || err === "not-allowed" || cleanText.length > 180) {
-          reportResult({ started: false, error: err || "synthesis-failed" });
-          return;
-        }
-        fallbackPending = true;
-        logEntry.fallback = "改用網路語音中";
-        try {
-          const url = "https://translate.google.com/translate_tts?ie=UTF-8&tl=ja&client=tw-ob&q=" + encodeURIComponent(cleanText);
-          const el = new window.Audio(url);
-          if (activeAudioEl) {
-            try {
-              activeAudioEl.pause();
-            } catch (e) {}
-          }
-          activeAudioEl = el;
-          el.onplaying = function () {
-            fallbackPending = false;
-            logEntry.started = true;
-            logEntry.error = "";
-            logEntry.fallback = "已改用網路語音";
-            reportResult({ started: true });
-          };
-          el.onerror = function () {
-            fallbackPending = false;
-            logEntry.fallback = "網路語音也失敗";
-            reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
-          };
-          const playPromise = el.play();
-          if (playPromise && typeof playPromise.catch === "function") {
-            playPromise.catch(function (playErr) {
-              fallbackPending = false;
-              // Record the real reason: NotAllowedError = autoplay blocked
-              // (no recent user gesture); NotSupportedError = the audio
-              // itself could not be loaded/decoded.
-              const playErrName = playErr && playErr.name ? playErr.name : "play-failed";
-              logEntry.fallback = "網路語音被擋住（" + playErrName + "）";
-              reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
-            });
-          }
-        } catch (e) {
-          fallbackPending = false;
-          logEntry.fallback = "網路語音也失敗";
-          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
-        }
-      };
-      // Voice fallback chain: some Android TTS voices fail with
-      // "synthesis-failed" for a given utterance while others work, so
-      // try each Japanese voice in turn, then the browser default voice
-      // (no voice set). Only report failure once every candidate is tried.
+
+      // Voice fallback chain: prioritize localService ja-JP voices first
+      // (Android network voices frequently fail with synthesis-failed),
+      // cap to 4 distinct voices + browser default so fallback stays fast.
       let candidates = [null];
       try {
         const voices = getVoicesSafe();
         const ja = voices.filter(function (v) {
           return v.lang && v.lang.toLowerCase().indexOf("ja") === 0;
         });
-        const exact = ja.filter(function (v) {
-          return v.lang.toLowerCase() === "ja-jp";
+        const exactLocal = ja.filter(function (v) {
+          return v.lang.toLowerCase() === "ja-jp" && v.localService === true;
         });
-        const rest = ja.filter(function (v) {
-          return v.lang.toLowerCase() !== "ja-jp";
+        const exactOther = ja.filter(function (v) {
+          return v.lang.toLowerCase() === "ja-jp" && v.localService !== true;
+        });
+        const restLocal = ja.filter(function (v) {
+          return v.lang.toLowerCase() !== "ja-jp" && v.localService === true;
+        });
+        const restOther = ja.filter(function (v) {
+          return v.lang.toLowerCase() !== "ja-jp" && v.localService !== true;
         });
         const seen = {};
-        const ordered = exact.concat(rest).filter(function (v) {
+        const ordered = exactLocal.concat(exactOther, restLocal, restOther).filter(function (v) {
           const key = (v.name || "") + "|" + (v.lang || "");
           if (seen[key]) return false;
           seen[key] = true;
           return true;
         });
-        if (ordered.length) candidates = ordered.concat([null]);
+        if (ordered.length) candidates = ordered.slice(0, 4).concat([null]);
       } catch (e) {
         candidates = [null];
       }
       const hasJaVoice = candidates.length > 1;
+
+      // If the device's own TTS engine failed completely twice in a row on
+      // this session, jump straight to network audio synchronously inside the
+      // user gesture (zero delay, avoids expired-gesture NotAllowedError).
+      if (consecutiveDeviceFailures >= 2 && source !== "test" && typeof window.Audio === "function") {
+        logEntry.voice = "(略過異常裝置語音)";
+        playNetworkAudio(cleanText, useSlow, logEntry, mySeq, reportResult);
+        return { supported: true, hasJaVoice: hasJaVoice, reason: hasJaVoice ? "ok" : "no-ja-voice" };
+      }
+
+      // Last resort when every voice fails: play the sentence as a real
+      // audio file from Google Translate TTS (with no-referrer + pre-unlocked
+      // shared Audio element + dual endpoints + chunking for long sentences).
+      let fallbackTried = false;
+      let fallbackPending = false;
+      const tryAudioFallback = function () {
+        if (mySeq !== speakSeq) return;
+        if (fallbackTried) {
+          reportResult({ started: false, error: lastTtsError || "synthesis-failed" });
+          return;
+        }
+        fallbackTried = true;
+        const err = lastTtsError || "";
+        if (err === "canceled" || err === "interrupted" || err === "not-allowed") {
+          reportResult({ started: false, error: err || "synthesis-failed" });
+          return;
+        }
+        consecutiveDeviceFailures++;
+        playNetworkAudio(cleanText, useSlow, logEntry, mySeq, reportResult, function (pending) {
+          fallbackPending = pending;
+        });
+      };
+
       let attempt = 0;
       const doSpeak = function () {
+        if (mySeq !== speakSeq) return;
         if (attempt >= candidates.length) {
           tryAudioFallback();
           return;
@@ -293,21 +561,25 @@ LearnJP.Audio = (function () {
           if (voice) {
             utter.voice = voice;
           }
+          activeUtterance = utter;
           lastTtsError = null;
           utter.onstart = function () {
+            if (mySeq !== speakSeq) return;
+            consecutiveDeviceFailures = 0;
             lastTtsError = null;
             logEntry.started = true;
             logEntry.error = "";
             reportResult({ started: true });
           };
           utter.onerror = function (ev) {
+            if (mySeq !== speakSeq) return;
             const err = (ev && ev.error) || "speech-error";
             lastTtsError = err;
             logEntry.error = err;
             // Retry with the next voice on a synthesis failure; a cancel or
             // interrupt is deliberate, so do not retry those.
             if ((err === "synthesis-failed" || err === "synthesis-unavailable" || err === "audio-busy" || err === "audio-hardware" || err === "network" || err === "language-unavailable") && attempt < candidates.length) {
-              pendingRetryTimer = setTimeout(doSpeak, 120);
+              pendingRetryTimer = setTimeout(doSpeak, 60);
             } else {
               tryAudioFallback();
             }
@@ -317,13 +589,12 @@ LearnJP.Audio = (function () {
           // a user gesture), report it so the caller can tell the user to tap play.
           if (typeof onResult === "function") {
             setTimeout(function () {
-              if (logEntry.started) return;
+              if (mySeq !== speakSeq || logEntry.started) return;
               if (fallbackPending) {
                 setTimeout(function () {
-                  if (!logEntry.started) {
-                    logEntry.error = logEntry.error || "not-started";
-                    reportResult({ started: false, error: "not-started" });
-                  }
+                  if (mySeq !== speakSeq || logEntry.started) return;
+                  logEntry.error = logEntry.error || "not-started";
+                  reportResult({ started: false, error: "not-started" });
                 }, 6000);
                 return;
               }
@@ -332,10 +603,11 @@ LearnJP.Audio = (function () {
             }, 6000);
           }
         } catch (e) {
+          if (mySeq !== speakSeq) return;
           lastTtsError = (e && e.message) || "speak-failed";
           logEntry.error = lastTtsError;
           if (attempt < candidates.length) {
-            pendingRetryTimer = setTimeout(doSpeak, 120);
+            pendingRetryTimer = setTimeout(doSpeak, 60);
           } else {
             tryAudioFallback();
           }
@@ -358,17 +630,9 @@ LearnJP.Audio = (function () {
     }
   }
 
-  let activeAudioEl = null;
-
   function playTrack(track, slowOverride, skipMetric, source) {
     if (!track) return { mode: "none", supported: false, reason: "unsupported" };
-    if (activeAudioEl) {
-      try {
-        activeAudioEl.pause();
-        activeAudioEl.currentTime = 0;
-      } catch (e) {}
-      activeAudioEl = null;
-    }
+    stopActiveAudio();
     if (track.audioUrl) {
       try {
         const el = new window.Audio(track.audioUrl);
@@ -627,6 +891,7 @@ LearnJP.Audio = (function () {
 
   return {
     speak: speak,
+    speakNetwork: speakNetwork,
     playTrack: playTrack,
     playSfx: playSfx,
     getTtsStatus: getTtsStatus,
@@ -635,6 +900,7 @@ LearnJP.Audio = (function () {
     cancelPendingTts: cancelPendingTts,
     isTtsUnlocked: isTtsUnlocked,
     getTtsLog: getTtsLog,
+    splitTextForAudio: splitTextForAudio,
     get lastTtsError() {
       return lastTtsError;
     },
