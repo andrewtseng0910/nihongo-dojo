@@ -2381,7 +2381,8 @@ ruby rt {
 @media (max-width: 919px) {
   .app-shell {
     flex-direction: column;
-    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    /* Bottom nav is now two rows tall (up to ~114px with enlarged text). */
+    padding-bottom: calc(124px + env(safe-area-inset-bottom, 0px));
   }
   .main-nav {
     position: fixed;
@@ -2390,9 +2391,10 @@ ruby rt {
     right: 0;
     z-index: 50;
     width: 100%;
-    flex-direction: row;
-    /* Fit all 9 items in one row: no horizontal scrolling on phones. */
-    justify-content: stretch;
+    /* Two rows of 5: every function is visible at once, no horizontal
+       scrolling at all, even with enlarged system text. */
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
     gap: 0;
     overflow-x: hidden;
     padding: 4px 2px calc(4px + env(safe-area-inset-bottom, 0px));
@@ -2401,14 +2403,12 @@ ruby rt {
     box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
   }
   .nav-item {
-    /* Equal-width items that shrink to fit the screen instead of
-       forcing a wide horizontally-scrollable bar. */
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     flex-direction: column;
     gap: 1px;
-    padding: 4px 0;
-    font-size: 0.58rem;
+    padding: 5px 0;
+    font-size: 0.6rem;
     line-height: 1.2;
     white-space: nowrap;
     overflow: hidden;
@@ -2417,13 +2417,13 @@ ruby rt {
     position: relative;
   }
   .nav-icon {
-    font-size: 1rem;
+    font-size: 1.05rem;
     width: auto;
   }
   .nav-badge {
     position: absolute;
     top: 0;
-    right: 1px;
+    right: 6px;
     margin-left: 0;
     padding: 0 3px;
     font-size: 0.55rem;
@@ -2433,16 +2433,5 @@ ruby rt {
   }
   .main-content {
     padding: 18px 14px 36px;
-  }
-}
-
-/* Very narrow phones (<=380px): shrink the bottom-bar labels a little
-   more so all 9 items still fit in one row without scrolling. */
-@media (max-width: 380px) {
-  .nav-item {
-    font-size: 0.52rem;
-  }
-  .nav-icon {
-    font-size: 0.95rem;
   }
 }
